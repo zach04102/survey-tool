@@ -6,19 +6,41 @@ const DEFAULT_API =
   'https://script.google.com/macros/s/AKfycbz7CKsFMsgIUlOkXHmBaKdMOmArui553pv6MzINMB56B2aaBw4x-sE-NkhUsd9OVxDr/exec';
 export const API_URL = (import.meta.env.DEV && new URLSearchParams(location.search).get('api')) || DEFAULT_API;
 
-async function post<T>(body: unknown): Promise<T> {
-  const r = await fetch(API_URL, {
-    method: 'POST',
-    // Plain text avoids a browser preflight that Apps Script can't answer.
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(body),
-  });
-  return r.json();
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * POST to the script. Apps Script answers through a redirect to googleusercontent.com, and now and then
+ * that redirect loops back and the browser reports "Failed to fetch". `retries` repeats the request;
+ * only use it for requests that are safe to run twice (admin reads and saves, not a submit that sends email).
+ */
+async function post<T>(body: unknown, retries = 0): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await fetch(API_URL, {
+        method: 'POST',
+        // Plain text avoids a browser preflight that Apps Script can't answer.
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(body),
+      });
+      return await r.json();
+    } catch (e) {
+      if (attempt >= retries) throw new Error('We couldn\'t reach the server. Check your connection and try again.');
+      await wait(700 * (attempt + 1));
+    }
+  }
 }
 
 export async function loadBoot(token: string): Promise<Boot> {
-  const r = await fetch(`${API_URL}?api=load&d=${encodeURIComponent(token)}`);
-  return r.json();
+  // Loading is read-only, so it's safe to retry.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await fetch(`${API_URL}?api=load&d=${encodeURIComponent(token)}`);
+      return await r.json();
+    } catch (e) {
+      if (attempt >= 2) throw e;
+      await wait(700 * (attempt + 1));
+    }
+  }
 }
 
 export function submitAnswers(token: string, data: Answers): Promise<SubmitResult> {
@@ -37,11 +59,20 @@ export interface AdminError { ok: false; error: string }
 
 export class AuthError extends Error {}
 
+// Admin requests go one at a time. Apps Script handles that more reliably than several at once.
+let queue: Promise<unknown> = Promise.resolve();
+function queued<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => undefined);
+  return run;
+}
+
 export async function admin<T extends object>(key: string, op: string, extra: Record<string, unknown> = {}): Promise<T> {
-  const res = await post<{ ok: boolean; error?: string } & T>({ action: 'admin', key, op, ...extra });
+  const res = await queued(() => post<{ ok: boolean; error?: string } & T>({ action: 'admin', key, op, ...extra }, 3));
   if (!res.ok) {
     if (res.error === 'auth') throw new AuthError('That admin key didn\'t work.');
     throw new Error(res.error || 'Something went wrong.');
   }
   return res;
 }
+

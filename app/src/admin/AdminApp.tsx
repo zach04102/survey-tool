@@ -30,7 +30,9 @@ export interface AdminCtx {
 export default function AdminApp({ route }: { route: string }) {
   const [key, setKey] = useState(storedKey);
   const [checked, setChecked] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [meta, setMeta] = useState({ sheetUrl: '', pageUrl: '' });
+  const [firstList, setFirstList] = useState<SurveySummary[] | null>(null);
 
   useEffect(() => { document.title = 'Surveys · admin'; }, []);
 
@@ -43,11 +45,23 @@ export default function AdminApp({ route }: { route: string }) {
 
   useEffect(() => {
     if (!key) return;
-    admin<{ sheetUrl: string; pageUrl: string }>(key, 'list')
-      .then((r) => { setMeta({ sheetUrl: r.sheetUrl, pageUrl: r.pageUrl }); setChecked(true); })
-      .catch(() => signOut());
+    admin<{ sheetUrl: string; pageUrl: string; surveys: SurveySummary[] }>(key, 'list')
+      .then((r) => { setMeta({ sheetUrl: r.sheetUrl, pageUrl: r.pageUrl }); setFirstList(r.surveys); setChecked(true); })
+      .catch((e) => { if (e instanceof AuthError) signOut(); else setLoadError(e.message); });
   }, [key, signOut]);
 
+  if (key && !checked && loadError) {
+    return (
+      <div className="admin gate"><div className="card">
+        <h1>Survey admin</h1>
+        <div className="notice error">{loadError}</div>
+        <div className="actions">
+          <button className="btn" type="button" onClick={() => { setLoadError(''); setKey(''); setTimeout(() => setKey(storedKey()), 0); }}>Try again</button>
+          <button className="btn secondary" type="button" onClick={signOut}>Sign out</button>
+        </div>
+      </div></div>
+    );
+  }
   if (!key || !checked) return <KeyGate onKey={(k, remember) => { storeKey(k, remember); setKey(k); }} checking={!!key && !checked} />;
 
   const ctx: AdminCtx = { key, call, go: (r) => { location.hash = '#/admin' + r; }, ...meta };
@@ -56,7 +70,7 @@ export default function AdminApp({ route }: { route: string }) {
   if (m && m[2] === 'edit') body = <Editor ctx={ctx} id={m[1]} />;
   else if (m && m[2] === 'recipients') body = <Recipients ctx={ctx} id={m[1]} />;
   else if (m && m[2] === 'responses') body = <Responses ctx={ctx} id={m[1]} />;
-  else body = <SurveyList ctx={ctx} />;
+  else body = <SurveyList ctx={ctx} initial={firstList} onUsed={() => setFirstList(null)} />;
 
   return (
     <div className="admin">
@@ -97,12 +111,14 @@ export function StatusPill({ status }: { status: Survey['status'] }) {
   return <span className={'pill ' + status}>{STATUS_LABEL[status] || status}</span>;
 }
 
-function SurveyList({ ctx }: { ctx: AdminCtx }) {
-  const [surveys, setSurveys] = useState<SurveySummary[] | null>(null);
+function SurveyList({ ctx, initial, onUsed }: { ctx: AdminCtx; initial: SurveySummary[] | null; onUsed: () => void }) {
+  const [surveys, setSurveys] = useState<SurveySummary[] | null>(initial);
   const [error, setError] = useState('');
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
+    // Right after sign-in the list is already loaded; otherwise fetch a fresh one.
+    if (initial) { onUsed(); return; }
     ctx.call<{ surveys: SurveySummary[] }>('list').then((r) => setSurveys(r.surveys)).catch((e) => setError(e.message));
   }, [ctx.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
