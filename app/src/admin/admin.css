@@ -17,7 +17,10 @@
 .admin-top { display: flex; gap: 18px; align-items: center; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--surface); position: sticky; top: 0; z-index: 6; }
 .admin-top a { color: var(--text); font-weight: 600; text-decoration: none; }
 .admin-top a:hover { text-decoration: underline; }
-.admin-home::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); margin-right: 8px; }
+.admin-home { display: inline-flex; align-items: center; gap: 12px; }
+.admin-home .logo { height: 24px; }
+@media (prefers-color-scheme: dark) { .admin-home .logo.reversed { height: 24px; } }
+.admin-home span { padding-left: 12px; border-left: 1px solid var(--border); font-weight: 600; }
 .admin-main { max-width: 860px; margin: 0 auto; padding: 24px 20px 64px; }
 .admin-main.wide { max-width: 1180px; }
 .admin-head { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
@@ -29,9 +32,9 @@
 .gate .card { width: min(420px, 100%); }
 
 .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--border); color: var(--text); vertical-align: 1px; }
-.pill.open { background: var(--success-bg); color: var(--success); }
-.pill.closed { background: var(--error-bg); color: var(--error); }
-.pill.draft { background: var(--accent-soft); }
+.pill.open { background: var(--success-bg); color: var(--success-text); }
+.pill.closed { background: var(--error-bg); color: var(--error-text); }
+.pill.draft { background: var(--muted); color: var(--text-muted); }
 
 .survey-list { display: grid; gap: 10px; }
 .survey-row { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 0; }
@@ -108,7 +111,7 @@
 .field-item-label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .field-item-tools { display: inline-flex; gap: 4px; }
 .type-tag { flex: none; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: var(--text-muted); background: var(--border); padding: 2px 6px; border-radius: 4px; }
-.rule-tag { flex: none; font-size: 11px; font-weight: 700; background: var(--accent-soft); padding: 2px 6px; border-radius: 4px; }
+.rule-tag { flex: none; font-size: 11px; font-weight: 700; color: var(--primary-text); background: var(--primary-subtle); padding: 2px 6px; border-radius: 4px; }
 .req-dot { color: var(--error); }
 .field-editor { padding: 4px 12px 14px; border-top: 1px solid var(--border); }
 .add-types { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

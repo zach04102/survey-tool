@@ -5,14 +5,23 @@ import { daysUntil, hasValue, progressFields } from '../survey/core.js';
 export const reduceMotion = () =>
   typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** Wordmark: the last character is drawn in the accent color. */
+const BASE = import.meta.env.BASE_URL;
+
+/**
+ * Header mark. "yellow." uses the official logo files (full color on light, reversed on dark):
+ * the brand guidelines forbid retyping the wordmark. Any other text is shown as a plain title.
+ */
 export function Brand({ text }: { text: string }) {
   if (!text) return <header />;
-  return (
-    <header>
-      <div className="brand pop">{text.slice(0, -1)}<span>{text.slice(-1)}</span></div>
-    </header>
-  );
+  if (text.trim() === 'yellow.') {
+    return (
+      <header>
+        <img className="logo full" src={`${BASE}brand/yellow-wordmark.svg`} alt="yellow." width={117} height={34} />
+        <img className="logo reversed" src={`${BASE}brand/yellow-wordmark-reversed.svg`} alt="" aria-hidden="true" width={114} height={34} />
+      </header>
+    );
+  }
+  return <header><div className="brand">{text}</div></header>;
 }
 
 /** Text with **bold** and line breaks. Placeholders must already be filled in. */
@@ -97,7 +106,7 @@ export function Message({ heading, text }: { heading: string; text: string }) {
   );
 }
 
-/** A short burst of confetti from both sides, in the accent color. Skipped for reduced motion. */
+/** A short burst of confetti from both sides in Brand Blue tones (no yellow on white: brand rule). Skipped for reduced motion. */
 export function confetti() {
   if (reduceMotion()) return;
   const c = document.createElement('canvas');
@@ -108,8 +117,7 @@ export function confetti() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const W = window.innerWidth, H = window.innerHeight;
   c.width = W * dpr; c.height = H * dpr; ctx.scale(dpr, dpr);
-  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#f5c518';
-  const colors = [accent, accent, '#ffe27a', '#1d1c1a', '#ffffff'];
+  const colors = ['#0A2F8F', '#0A2F8F', '#0B1F3A', '#8CA4DF', '#EAF0FF'];
   const parts = Array.from({ length: 140 }, (_, i) => {
     const left = i % 2 === 0;
     return {

@@ -1,6 +1,7 @@
 import { lazy, StrictMode, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RespondentApp } from './App';
+import '@fontsource-variable/dm-sans';
 import './styles.css';
 
 // The admin side loads separately so recipients never download it.

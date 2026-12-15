@@ -117,7 +117,7 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
 
           {tab === 'page' && (
             <div className="tab-body card">
-              <TextIn label="Wordmark" value={survey.brand} onChange={(v) => set({ brand: v })} hint="Shown at the top. The last character is drawn in yellow." />
+              <TextIn label="Header" value={survey.brand} onChange={(v) => set({ brand: v })} hint="Type yellow. to show the official yellow. logo. Anything else shows as a plain title; leave empty for none." />
               <TextIn label="Heading" value={survey.heading} onChange={(v) => set({ heading: v })} />
               <TextIn label="Intro" multiline value={survey.intro} onChange={(v) => set({ intro: v })}
                 hint="Use **bold**, {organization}, {name}, {deadline}, or {questionId} for an answer." />

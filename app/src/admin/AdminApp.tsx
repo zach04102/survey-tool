@@ -76,7 +76,11 @@ export default function AdminApp({ route }: { route: string }) {
   return (
     <div className="admin">
       <header className="admin-top">
-        <a href="#/admin" className="admin-home">Surveys</a>
+        <a href="#/admin" className="admin-home" aria-label="Surveys">
+          <img className="logo full" src={`${import.meta.env.BASE_URL}brand/yellow-wordmark.svg`} alt="yellow." height={24} />
+          <img className="logo reversed" src={`${import.meta.env.BASE_URL}brand/yellow-wordmark-reversed.svg`} alt="" aria-hidden="true" height={24} />
+          <span>Surveys</span>
+        </a>
         <span className="spacer" />
         {meta.sheetUrl && <a href={meta.sheetUrl} target="_blank" rel="noopener">Open Sheet</a>}
         <button type="button" className="linkbtn" onClick={signOut}>Sign out</button>
