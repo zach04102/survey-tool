@@ -3,7 +3,8 @@
  *
  * GENERATED FILE NOTICE: Code.gs is built from backend/Code.src.gs by `node scripts/build-gs.mjs`,
  * which inlines the shared survey logic (app/src/survey/core.js) and the starter survey.
- * Edit the source files, rebuild, then paste Code.gs into the Apps Script editor.
+ * Edit the source files, rebuild, and commit Code.gs: pushing to main deploys it (.github/workflows/apps-script.yml).
+ * Edits made in the Apps Script editor are overwritten by the next deploy.
  *
  * Bound to the hub spreadsheet. Tabs:
  *   Surveys    — one row per survey: id, title, status, the tabs it uses, and its full definition (JSON)
