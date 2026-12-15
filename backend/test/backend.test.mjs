@@ -415,3 +415,20 @@ test('MAX_PER_SEND caps one send', () => {
   g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
   assert.match(g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: tokensFor(['Fort Cherry', 'Weld']), confirm: 2 }).error, /limited to 1/);
 });
+
+test('one call loads a whole admin screen, and saves show up right away despite the cache', () => {
+  const { admin } = setup();
+  const p = admin('page', { id: 'yellow-signup', parts: ['survey', 'recipients', 'list'] });
+  assert.equal(p.ok, true);
+  assert.equal(p.survey.id, 'yellow-signup');
+  assert.equal(p.rows[0].organization, 'Billings Public Schools');
+  assert.ok(p.surveys.length >= 1 && p.sheetUrl && p.pageUrl);
+  assert.equal(p.table, undefined);
+
+  const s = p.survey; s.title = 'Renamed';
+  const saved = admin('save', { survey: s });
+  assert.equal(saved.surveys.find((x) => x.id === 'yellow-signup').title, 'Renamed');
+  assert.equal(admin('page', { id: 'yellow-signup', parts: ['survey'] }).survey.title, 'Renamed');
+  const r = admin('saveRecipients', { id: 'yellow-signup', rows: [...p.rows, { organization: 'Weld', name: 'Fred', email: 'fred@weld.org' }] });
+  assert.equal(r.surveys.find((x) => x.id === 'yellow-signup').recipients, 2);
+});

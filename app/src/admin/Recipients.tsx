@@ -3,6 +3,7 @@ import type { RecipientRow, SurveySummary } from '../api';
 import type { Survey } from '../survey/types';
 import type { AdminCtx } from './AdminApp';
 import { StatusPill } from './AdminApp';
+import { pageCache, type PageData } from './pageCache';
 import { SendDialog, sendPlan, type SendKind } from './SendDialog';
 import { CopyButton, copyText, Pagination, PlusIcon, RowMenu, ShowingLine, toast, useConfirm, Chip } from '../components/ui';
 
@@ -45,13 +46,22 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
 
   const load = (r: RecipientRow[]) => {
     setFullRows(r);
+    pageCache.patch('rec:' + id, { rows: r });
     const rs = r.map((x) => ({ ...x, key: x.token }));
     setRows(rs); setSavedJson(JSON.stringify(rs.map(strip)));
   };
   useEffect(() => {
-    Promise.all([ctx.call<{ rows: RecipientRow[] }>('recipients', { id }), ctx.call<{ survey: Survey }>('get', { id }), ctx.call<{ surveys: SurveySummary[] }>('list')])
-      .then(([r, g, l]) => { load(r.rows); setSurvey(g.survey); setInfo(l.surveys.find((s) => s.id === id) || null); ctx.setList(l.surveys); })
-      .catch((e) => setMessage({ kind: 'error', text: e.message }));
+    const k = 'rec:' + id;
+    const apply = (d: PageData) => {
+      load(d.rows || []); setSurvey(d.survey || null);
+      setInfo(d.surveys?.find((s) => s.id === id) || null);
+      if (d.surveys) ctx.setList(d.surveys);
+    };
+    const cached = pageCache.get(k);
+    if (cached) apply(cached);
+    ctx.call<PageData>('page', { id, parts: ['recipients', 'survey', 'list'] })
+      .then((d) => { pageCache.set(k, d); if (!dirtyRef.current) apply(d); })
+      .catch((e) => { if (!cached) setMessage({ kind: 'error', text: e.message }); });
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const strip = (r: Row) => ({ token: r.token, organization: r.organization, name: r.name, email: r.email });
@@ -73,11 +83,11 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
     if (bad.length) { setMessage({ kind: 'error', text: `Check the email for ${bad[0].organization || bad[0].name || 'a row'}.` }); return; }
     setBusy(true); setMessage(null);
     try {
-      const r = await ctx.call<{ rows: RecipientRow[] }>('saveRecipients', { id, rows: rows.map(strip) });
+      const r = await ctx.call<{ rows: RecipientRow[]; surveys: SurveySummary[] }>('saveRecipients', { id, rows: rows.map(strip) });
       load(r.rows);
+      setInfo(r.surveys.find((s) => s.id === id) || null); ctx.setList(r.surveys);
       setMessage(null);
       toast(`Saved. ${r.rows.length} ${r.rows.length === 1 ? 'person has a link' : 'people have links'}.`);
-      ctx.call<{ surveys: SurveySummary[] }>('list').then((l) => { setInfo(l.surveys.find((s) => s.id === id) || null); ctx.setList(l.surveys); }).catch(() => { /* sidebar count refreshes later */ });
     } catch (e) { setMessage({ kind: 'error', text: (e as Error).message }); toast("Couldn't save. Your rows are still here.", 'error'); }
     setBusy(false);
   };

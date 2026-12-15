@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { SurveySummary } from '../api';
 import type { AdminCtx } from './AdminApp';
+import { pageCache, type PageData } from './pageCache';
 import { Pagination, SheetIcon, ShowingLine } from '../components/ui';
 
 const PER_PAGE = 20;
@@ -13,9 +14,17 @@ export function Responses({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const [page, setPage] = useState(1);
 
   useEffect(() => {
-    Promise.all([ctx.call<{ table: { headers: string[]; rows: string[][] } }>('responses', { id }), ctx.call<{ surveys: SurveySummary[] }>('list')])
-      .then(([r, l]) => { setTable(r.table); setInfo(l.surveys.find((s) => s.id === id) || null); ctx.setList(l.surveys); })
-      .catch((e) => setError(e.message));
+    const k = 'resp:' + id;
+    const apply = (d: PageData) => {
+      setTable(d.table || { headers: [], rows: [] });
+      setInfo(d.surveys?.find((s) => s.id === id) || null);
+      if (d.surveys) ctx.setList(d.surveys);
+    };
+    const cached = pageCache.get(k);
+    if (cached) apply(cached);
+    ctx.call<PageData>('page', { id, parts: ['responses', 'list'] })
+      .then((d) => { pageCache.set(k, d); apply(d); })
+      .catch((e) => { if (!cached) setError(e.message); });
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!table) return <main className="admin-main">{error ? <div className="notice error">{error}</div> : <div className="skel card" />}</main>;

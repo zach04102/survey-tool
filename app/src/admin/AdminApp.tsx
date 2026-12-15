@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { admin, AuthError, GOOGLE_PREFIX, loadAdminConfig, type AdminConfig, type SurveySummary } from '../api';
 import type { Survey } from '../survey/types';
 import { slugify } from '../survey/core.js';
+import { pageCache } from './pageCache';
 import { blankSurvey, copySurvey } from './templates';
 import { importSurvey, ImportError } from './importSurvey';
 import { Editor } from './Editor';
@@ -52,7 +53,7 @@ export default function AdminApp({ route }: { route: string }) {
     const wasGoogle = storedKey().startsWith(GOOGLE_PREFIX);
     if (byUser === true) { try { window.google?.accounts.id.disableAutoSelect(); } catch { /* not loaded */ } }
     else if (wasGoogle) setExpired(true);
-    storeKey('', false); setKey(''); setChecked(false);
+    storeKey('', false); setKey(''); setChecked(false); pageCache.clear();
   }, []);
 
   const call = useCallback(async <T extends object>(op: string, extra: Record<string, unknown> = {}) => {
@@ -106,7 +107,7 @@ export default function AdminApp({ route }: { route: string }) {
   };
   const ctx: AdminCtx = {
     key, call, go, ...meta,
-    setList: (l) => setList(l),
+    setList: (l) => { setList(l); pageCache.surveys(l); },
     setGuard: (g) => { guard.current = g; },
   };
   const surveys = list || firstList;
@@ -293,7 +294,10 @@ function SurveyList({ ctx, initial, onUsed }: { ctx: AdminCtx; initial: SurveySu
   useEffect(() => {
     // Right after sign-in the list is already loaded; otherwise fetch a fresh one.
     if (initial) { ctx.setList(initial); onUsed(); return; }
-    ctx.call<{ surveys: SurveySummary[] }>('list').then((r) => { setSurveys(r.surveys); ctx.setList(r.surveys); }).catch((e) => setError(e.message));
+    const cached = pageCache.get('list')?.surveys;
+    if (cached) setSurveys(cached);
+    ctx.call<{ surveys: SurveySummary[] }>('list').then((r) => { pageCache.set('list', { surveys: r.surveys }); setSurveys(r.surveys); ctx.setList(r.surveys); })
+      .catch((e) => { if (!cached) setError(e.message); });
   }, [ctx.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (

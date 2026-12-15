@@ -131,7 +131,11 @@ function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
+/** Things read once per request (settings, the Surveys tab). Reset at the start of every request. */
+var REQ_ = {};
+
 function doGet(e) {
+  REQ_ = {};
   var p = (e && e.parameter) || {};
   if (p.api === 'adminConfig') {
     var cfg = getSettings_();
@@ -151,6 +155,7 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  REQ_ = {};
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     if (body.action === 'admin') return json_(admin_(body));
@@ -367,7 +372,7 @@ function verifyGoogleAdmin_(idToken, s) {
     (!domain || String(info.hd || '').toLowerCase() === domain) &&
     allowed.indexOf(email) !== -1;
   if (!ok) return null;
-  if (!hit) cache.put(ck, JSON.stringify(info), Math.max(1, Math.min(300, Math.floor((expMs - Date.now()) / 1000))));
+  if (!hit) cache.put(ck, JSON.stringify(info), Math.max(1, Math.min(21600, Math.floor((expMs - Date.now()) / 1000))));
   return { email: email, name: String(info.name || ''), google: true };
 }
 
@@ -379,11 +384,12 @@ function admin_(body) {
   }
   switch (body.op) {
     case 'ping': return { ok: true, who: who.email || 'admin key' };
-    case 'list': return { ok: true, surveys: listSurveys_(), sheetUrl: ss_().getUrl(), pageUrl: getSettings_().PAGE_URL };
+    case 'list': return listResult_({ ok: true });
+    case 'page': return pageData_(body);
     case 'get': return { ok: true, survey: requireSurvey_(body.id).def };
-    case 'save': return withLock_(function () { return { ok: true, survey: saveSurvey_(body.survey) }; });
+    case 'save': return withLock_(function () { return listResult_({ ok: true, survey: saveSurvey_(body.survey) }); });
     case 'recipients': return { ok: true, rows: readRecipients_(requireSurvey_(body.id)) };
-    case 'saveRecipients': return withLock_(function () { return { ok: true, rows: saveRecipients_(requireSurvey_(body.id), body.rows || []) }; });
+    case 'saveRecipients': return withLock_(function () { return listResult_({ ok: true, rows: saveRecipients_(requireSurvey_(body.id), body.rows || []) }); });
     case 'responses': return { ok: true, table: readResponses_(requireSurvey_(body.id)) };
     case 'senders': return senders_(who);
     case 'sendTest': return sendTest_(who, body);
@@ -576,6 +582,25 @@ function gmailSend_(m) {
   Gmail.Users.Messages.send({ raw: raw }, 'me');
 }
 
+function listResult_(out) {
+  out.surveys = listSurveys_();
+  out.sheetUrl = ss_().getUrl();
+  out.pageUrl = getSettings_().PAGE_URL;
+  return out;
+}
+
+/** Everything one admin screen needs in a single round trip: parts of 'survey', 'recipients', 'responses', 'list'. */
+function pageData_(body) {
+  var parts = body.parts || [];
+  var out = { ok: true };
+  var sv = body.id ? requireSurvey_(body.id) : null;
+  if (parts.indexOf('survey') !== -1) out.survey = sv.def;
+  if (parts.indexOf('recipients') !== -1) out.rows = readRecipients_(sv);
+  if (parts.indexOf('responses') !== -1) out.table = readResponses_(sv);
+  if (parts.indexOf('list') !== -1) listResult_(out);
+  return out;
+}
+
 function withLock_(fn) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -605,6 +630,7 @@ function requireSurvey_(id) {
 function saveSurvey_(def) {
   if (!def || !/^[a-z0-9-]{1,40}$/.test(String(def.id || ''))) throw new Error('The survey needs an id made of lowercase letters, numbers and dashes.');
   checkDefinition_(def);
+  clearSurveyCache_(); // row numbers must come from the Sheet itself before writing
   var ss = ss_();
   var row = findSurveyRow_(def.id);
   var recId, respId;
@@ -704,7 +730,30 @@ function surveysSheet_() {
   return sh;
 }
 
+var SURVEYS_CACHE_KEY = 'surveys:v1';
+
+/**
+ * Every survey row. Kept for the request, and in the script cache for a few minutes so most requests skip
+ * reading the Surveys tab. Saving a survey clears it; a hand edit to the Surveys tab shows up within 2 minutes.
+ */
 function allSurveyRows_() {
+  if (REQ_.surveys) return REQ_.surveys;
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get(SURVEYS_CACHE_KEY);
+  if (hit) { try { REQ_.surveys = JSON.parse(hit); return REQ_.surveys; } catch (e) { /* read the Sheet */ } }
+  var rows = readSurveyRows_();
+  var text = JSON.stringify(rows);
+  if (text.length < 95000) cache.put(SURVEYS_CACHE_KEY, text, 120); // the cache holds up to 100 KB a value
+  REQ_.surveys = rows;
+  return rows;
+}
+
+function clearSurveyCache_() {
+  REQ_.surveys = null;
+  CacheService.getScriptCache().removeAll([SURVEYS_CACHE_KEY]);
+}
+
+function readSurveyRows_() {
   var sh = surveysSheet_();
   if (sh.getLastRow() < 2) return [];
   return sh.getRange(2, 1, sh.getLastRow() - 1, SURVEY_HEADERS.length).getValues().map(function (r, i) {
@@ -726,6 +775,7 @@ function saveSurveyRow_(def, recId, respId) {
   var line = [def.id, def.title || '', def.status || 'draft', recId, respId, new Date(), JSON.stringify(def)];
   if (existing) sh.getRange(existing.row, 1, 1, line.length).setValues([line]);
   else sh.getRange(sh.getLastRow() + 1, 1, 1, line.length).setValues([line]);
+  clearSurveyCache_();
 }
 
 /* ---------- Tokens ---------- */
@@ -851,6 +901,12 @@ function setting_(s, k) {
 }
 
 function getSettings_() {
+  if (REQ_.settings) return REQ_.settings;
+  REQ_.settings = readSettings_();
+  return REQ_.settings;
+}
+
+function readSettings_() {
   var sh = ss_().getSheetByName(TABS.settings);
   var out = {};
   if (sh && sh.getLastRow() > 1) {

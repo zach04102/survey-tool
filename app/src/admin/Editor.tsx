@@ -4,6 +4,7 @@ import type { SurveySummary } from '../api';
 import { inputFields } from '../survey/core.js';
 import { Brand, confetti } from '../components/Bits';
 import { DoneView, SurveyForm } from '../components/SurveyForm';
+import { pageCache, type PageData } from './pageCache';
 import type { AdminCtx } from './AdminApp';
 import { StatusPill } from './AdminApp';
 import { Check, SectionEditor, TextIn, VariantsEditor, RuleEditor } from './editors';
@@ -44,12 +45,18 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const confirmDel = useConfirm();
 
   useEffect(() => {
-    Promise.all([ctx.call<{ survey: Survey }>('get', { id }), ctx.call<{ surveys: SurveySummary[] }>('list')])
-      .then(([g, l]) => {
-        const s = { ...g.survey, emails: g.survey.emails || DEFAULT_EMAILS };
-        setSaved(s); setSurvey(s); setSummary(l.surveys.find((x) => x.id === id) || null); ctx.setList(l.surveys);
-      })
-      .catch((e) => setMessage({ kind: 'error', text: e.message }));
+    const k = 'ed:' + id;
+    const apply = (d: PageData) => {
+      if (!d.survey) return;
+      const s = { ...d.survey, emails: d.survey.emails || DEFAULT_EMAILS };
+      setSaved(s); setSurvey(s); setSummary(d.surveys?.find((x) => x.id === id) || null);
+      if (d.surveys) ctx.setList(d.surveys);
+    };
+    const cached = pageCache.get(k);
+    if (cached) apply(cached);
+    ctx.call<PageData>('page', { id, parts: ['survey', 'list'] })
+      .then((d) => { pageCache.set(k, d); if (!dirtyRef.current) apply(d); })
+      .catch((e) => { if (!cached) setMessage({ kind: 'error', text: e.message }); });
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const dirty = useMemo(() => !!survey && !!saved && JSON.stringify(survey) !== JSON.stringify(saved), [survey, saved]);
@@ -74,8 +81,10 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const save = async () => {
     setSaving(true); setMessage(null);
     try {
-      const r = await ctx.call<{ survey: Survey }>('save', { survey });
+      const r = await ctx.call<{ survey: Survey; surveys: SurveySummary[] }>('save', { survey });
       setSaved(r.survey); setSurvey(r.survey);
+      pageCache.survey(id, r.survey);
+      setSummary(r.surveys.find((x) => x.id === id) || null); ctx.setList(r.surveys);
       toast('Survey saved.');
     } catch (e) { setMessage({ kind: 'error', text: (e as Error).message }); toast("Couldn't save. Your edits are still here.", 'error'); }
     setSaving(false);
