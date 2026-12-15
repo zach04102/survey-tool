@@ -75,6 +75,7 @@
 .row-menu { position: relative; display: inline-flex; }
 .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 180px; padding: 4px; border-radius: var(--radius-md);
   background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-floating); display: grid; }
+.menu.floating { position: fixed; right: auto; z-index: 1000; }
 .menu button { text-align: left; font: 400 14px/20px var(--font); padding: 7px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); cursor: pointer; }
 .menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--muted); outline: none; }
 .menu button:disabled { opacity: .45; cursor: default; }

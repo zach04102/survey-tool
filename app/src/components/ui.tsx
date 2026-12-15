@@ -2,7 +2,8 @@
  * Shared controls from the yellow. admin design system (Figma "Branding Collaterals", 917:15029).
  * Each one follows the rule written beside it in the design system; see ui.css.
  */
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { formatDate } from '../survey/core.js';
 
 /* ---------- Status chip: color is severity, never category ---------- */
@@ -100,31 +101,60 @@ export function CopyButton({ value, label = 'Copy', what, text }: { value: strin
 export type MenuItem = { label: string; onClick: () => void; danger?: boolean; disabled?: boolean };
 export function RowMenu({ items, label = 'More actions' }: { items: MenuItem[]; label?: string }) {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const box = useRef<HTMLSpanElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const id = useId();
+
+  // The menu is drawn on top of the page (not inside the row), so tables that scroll can't clip it.
+  // It opens below the button, or above it when there isn't room, and lines up with the button's right edge.
+  useLayoutEffect(() => {
+    if (!open) { setPos(null); return; }
+    const place = () => {
+      const b = box.current?.getBoundingClientRect(), m = menu.current;
+      if (!b || !m) return;
+      const h = m.offsetHeight, w = m.offsetWidth, gap = 4;
+      const below = b.bottom + gap + h <= window.innerHeight - 8;
+      const top = below ? b.bottom + gap : Math.max(8, b.top - gap - h);
+      const left = Math.min(Math.max(8, b.right - w), window.innerWidth - w - 8);
+      setPos({ top, left });
+    };
+    place();
+    const close = () => setOpen(false);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', close, true);
+    return () => { window.removeEventListener('resize', close); window.removeEventListener('scroll', close, true); };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const close = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!box.current?.contains(t) && !menu.current?.contains(t)) setOpen(false);
+    };
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); box.current?.querySelector('button')?.focus(); } };
     document.addEventListener('mousedown', close); document.addEventListener('keydown', esc);
-    box.current?.querySelector<HTMLButtonElement>('[role=menuitem]:not(:disabled)')?.focus();
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc); };
   }, [open]);
+  useEffect(() => { if (pos) menu.current?.querySelector<HTMLButtonElement>('[role=menuitem]:not(:disabled)')?.focus(); }, [pos]);
+
   const safe = items.filter((i) => !i.danger), danger = items.filter((i) => i.danger);
   const item = (i: MenuItem) => (
     <button key={i.label} type="button" role="menuitem" className={i.danger ? 'danger' : ''} disabled={i.disabled}
-      onClick={() => { setOpen(false); i.onClick(); }}>{i.label}</button>
+      onClick={() => { setOpen(false); box.current?.querySelector('button')?.focus(); i.onClick(); }}>{i.label}</button>
   );
   return (
     <span className="row-menu" ref={box} onClick={(e) => e.stopPropagation()}>
       <button type="button" className="icon-btn ghost" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} aria-controls={id}
         onClick={() => setOpen(!open)}><DotsIcon /></button>
-      {open && (
-        <div className="menu" role="menu" id={id}>
+      {open && createPortal(
+        <div className="menu floating" role="menu" id={id} ref={menu} onClick={(e) => e.stopPropagation()}
+          style={pos ? { top: pos.top, left: pos.left } : { top: 0, left: 0, visibility: 'hidden' }}>
           {safe.map(item)}
           {safe.length > 0 && danger.length > 0 && <hr />}
           {danger.map(item)}
-        </div>
+        </div>,
+        document.body,
       )}
     </span>
   );
