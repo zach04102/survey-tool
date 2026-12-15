@@ -200,7 +200,8 @@ table.grid td input:focus { border-color: var(--accent); background: var(--bg); 
 table.grid td input.bad { border-color: var(--error); }
 
 /* Google sign-in on the gate */
-.gate .gsi-button { min-height: 44px; margin: 8px 0 4px; }
+.gate .gsi-button { width: 100%; min-height: 44px; margin: 16px 0 8px; display: flex; justify-content: center; }
+.gate .gsi-button iframe { margin: 0 !important; }
 .gate .link-btn {
   background: none; border: 0; padding: 0; font: inherit; color: var(--primary-text);
   text-decoration: underline; cursor: pointer;

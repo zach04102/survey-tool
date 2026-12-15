@@ -231,7 +231,13 @@ function KeyGate({ onKey, checking, expired }: { onKey: (key: string, remember: 
         callback: (r: { credential?: string }) => { if (r.credential) onKeyRef.current(GOOGLE_PREFIX + r.credential, false); },
       });
       btnRef.current.innerHTML = '';
-      id.renderButton(btnRef.current, { theme: 'outline', size: 'large', text: 'signin_with', shape: 'rectangular', width: 280 });
+      // Google draws this button itself (an iframe), so match it to the card: full width, logo beside the text,
+      // dark fill on the dark theme and a plain outline on the light one.
+      const dark = resolved(getPref()) === 'dark';
+      id.renderButton(btnRef.current, {
+        type: 'standard', theme: dark ? 'filled_black' : 'outline', size: 'large', text: 'signin_with',
+        shape: 'rectangular', logo_alignment: 'center', width: Math.min(400, Math.floor(btnRef.current.offsetWidth)),
+      });
       id.prompt();
     }).catch((e) => setGsiError(e.message));
     return () => { gone = true; };
