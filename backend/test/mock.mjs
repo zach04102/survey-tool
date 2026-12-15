@@ -1,7 +1,7 @@
 // In-memory stand-ins for the Apps Script services Code.gs uses, so it can be run and tested in Node.
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 
 class Range {
   constructor(sheet, r, c, nr = 1, nc = 1) { Object.assign(this, { sheet, r, c, nr, nc }); }
@@ -63,6 +63,14 @@ export function load(ss) {
   // Tests set tokeninfo[idToken] = { status, body } to fake Google's tokeninfo endpoint.
   const tokeninfo = {};
   const fetches = [];
+  // Gmail: sent messages (decoded) and the account's send-as addresses.
+  const gmail = [];
+  const sendAs = [
+    { sendAsEmail: 'zach@unitegps.com', displayName: 'Zach', isPrimary: true, verificationStatus: '' },
+    { sendAsEmail: 'success@unitegps.com', displayName: 'UniteGPS Customer Success', isPrimary: false, verificationStatus: 'accepted' },
+    { sendAsEmail: 'pending@unitegps.com', displayName: 'Pending', isPrimary: false, verificationStatus: 'pending' },
+  ];
+  const gmailFail = new Set();
   const ctx = {
     console, JSON, Date, Math, String, Number, Array, Object, RegExp, Error,
     SpreadsheetApp: { getActiveSpreadsheet: () => ss, openById: () => ss, getUi: () => { throw new Error('no ui'); } },
@@ -71,7 +79,29 @@ export function load(ss) {
     CacheService: { getScriptCache: () => ({
       get: (k) => cache[k] ?? null, put: (k, v) => { cache[k] = v; }, removeAll: (ks) => ks.forEach((k) => delete cache[k]) }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
-    Utilities: { getUuid: () => randomUUID(), sleep() {} },
+    Utilities: {
+      getUuid: () => randomUUID(), sleep() {},
+      Charset: { UTF_8: 'utf8' }, DigestAlgorithm: { SHA_256: 'sha256' },
+      base64Encode: (v) => Buffer.from(typeof v === 'string' ? v : Uint8Array.from(v)).toString('base64'),
+      base64EncodeWebSafe: (v) => Buffer.from(v).toString('base64url'),
+      computeDigest: (alg, v) => [...createHash('sha256').update(v).digest()],
+    },
+    Gmail: {
+      Users: {
+        Settings: { SendAs: { list: () => ({ sendAs }) } },
+        Messages: { send: ({ raw }) => {
+          const text = Buffer.from(raw, 'base64url').toString('utf8');
+          const [head, b64] = text.split('\r\n\r\n');
+          const h = {};
+          head.split('\r\n').forEach((l) => { const i = l.indexOf(': '); h[l.slice(0, i).toLowerCase()] = l.slice(i + 2); });
+          const dec = (v) => v.replace(/=\?UTF-8\?B\?([^?]*)\?=/g, (_, b) => Buffer.from(b, 'base64').toString('utf8'));
+          const msg = { from: dec(h.from), to: h.to, replyTo: h['reply-to'], subject: dec(h.subject), body: Buffer.from(b64.replace(/\s/g, ''), 'base64').toString('utf8') };
+          if (gmailFail.has(msg.to)) throw new Error('Gmail refused');
+          gmail.push(msg);
+          return { id: 'm' + gmail.length };
+        } },
+      },
+    },
     MailApp: { sendEmail: (o) => mail.push(o) },
     UrlFetchApp: { fetch: (url) => {
       fetches.push(url);
@@ -87,7 +117,7 @@ export function load(ss) {
   vm.runInContext(readFileSync(new URL('../Code.gs', import.meta.url), 'utf8'), ctx);
   const get = (params) => JSON.parse(ctx.doGet({ parameter: params }).text);
   const post = (body) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(body) } }).text);
-  return { ctx, props, cache, mail, logs, get, post, tokeninfo, fetches };
+  return { ctx, props, cache, mail, logs, get, post, tokeninfo, fetches, gmail, sendAs, gmailFail };
 }
 
 /** The spreadsheet as it is today: Districts, Responses and Settings tabs with the Billings test row. */

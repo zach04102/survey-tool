@@ -54,10 +54,12 @@ export interface SurveySummary {
   recipients: number; responses: number;
   recipientsTab: string; responsesTab: string; recipientsGid: number; responsesGid: number;
 }
-export interface RecipientRow { token: string; organization: string; name: string; email: string; link: string; status: string; submitted: string }
+export interface RecipientRow { token: string; organization: string; name: string; email: string; link: string; status: string; submitted: string; invited?: string; reminded?: string }
 export interface AdminError { ok: false; error: string }
 
 export class AuthError extends Error {}
+/** A refusal the page can act on, e.g. code 'test' (send a test first) or 'changed' (review the list again). */
+export class ApiError extends Error { constructor(message: string, public code: string) { super(message); } }
 
 // Admin requests go one at a time. Apps Script handles that more reliably than several at once.
 let queue: Promise<unknown> = Promise.resolve();
@@ -86,9 +88,12 @@ export const GOOGLE_PREFIX = 'g:';
 
 export async function admin<T extends object>(cred: string, op: string, extra: Record<string, unknown> = {}): Promise<T> {
   const auth = cred.startsWith(GOOGLE_PREFIX) ? { idToken: cred.slice(GOOGLE_PREFIX.length) } : { key: cred };
-  const res = await queued(() => post<{ ok: boolean; error?: string } & T>({ action: 'admin', ...auth, op, ...extra }, 3));
+  // Sending email is never retried automatically: a retry after a timeout could look like a second click.
+  const retries = op === 'send' || op === 'sendTest' ? 0 : 3;
+  const res = await queued(() => post<{ ok: boolean; error?: string; message?: string } & T>({ action: 'admin', ...auth, op, ...extra }, retries));
   if (!res.ok) {
     if (res.error === 'auth') throw new AuthError(cred.startsWith(GOOGLE_PREFIX) ? 'Your sign-in expired or isn\'t allowed.' : 'That admin key didn\'t work.');
+    if (res.message) throw new ApiError(res.message, res.error || '');
     throw new Error(res.error || 'Something went wrong.');
   }
   return res;

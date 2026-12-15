@@ -18,6 +18,18 @@ const DEFAULT_EMAILS: EmailSettings = {
   notification: { enabled: false, to: '', subject: '' },
 };
 
+/** Starting points for the outreach emails. Nothing is filled in until someone picks one. */
+const SUGGESTED: Record<'invite' | 'reminder', { subject: string; body: string }> = {
+  invite: {
+    subject: '{title}: a quick form for {organization}',
+    body: 'Hi {name},\n\nWe need a few details from {organization}. The form takes about 5 minutes:\n\n{link}\n\nPlease fill it out by {deadline}. This link is just for {organization}, so please keep it within your team.\n\nLet me know if you have any questions.\n\nThanks,\n{sender}',
+  },
+  reminder: {
+    subject: 'Reminder: {title}',
+    body: 'Hi {name},\n\nJust a reminder to fill out this form for {organization} by {deadline}. It takes about 5 minutes:\n\n{link}\n\nPlease let me know if you have any questions.\n\nThanks,\n{sender}',
+  },
+};
+
 export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const [saved, setSaved] = useState<Survey | null>(null);
   const [survey, setSurvey] = useState<Survey | null>(null);
@@ -191,6 +203,26 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                   <TextIn label="Replies go to" value={emails.confirmation.replyTo} onChange={(v) => setEmails({ confirmation: { ...emails.confirmation, replyTo: v } })} placeholder="support@unitegps.com" />
                 </>}
               </div>
+              {(['invite', 'reminder'] as const).map((kind) => {
+                const em = emails[kind];
+                const title = kind === 'invite' ? 'Invite' : 'Reminder';
+                return (
+                  <div className="card" key={kind}>
+                    <h3>{title} email</h3>
+                    <p className="hint">{kind === 'invite'
+                      ? 'Sent from Recipients > Send invites. Each person gets their own link.'
+                      : 'Sent from Recipients > Send reminders, only to people who were invited and haven\'t answered.'}</p>
+                    {em ? <>
+                      <TextIn label="Subject" value={em.subject} onChange={(v) => setEmails({ [kind]: { ...em, subject: v } })} />
+                      <TextIn label="Body" multiline value={em.body} onChange={(v) => setEmails({ [kind]: { ...em, body: v } })}
+                        hint="Plain text. {link} is required. Also: {name}, {organization}, {deadline}, {title}, and {sender} (the From name you pick when sending)." />
+                      {!em.body.includes('{link}') && <p className="field-msg">Add {'{link}'} so people get their link.</p>}
+                    </> : (
+                      <button className="btn soft small" type="button" onClick={() => setEmails({ [kind]: { ...SUGGESTED[kind] } })}>Start from a suggested {kind} email</button>
+                    )}
+                  </div>
+                );
+              })}
               <div className="card">
                 <h3>To your team</h3>
                 <Check label="Email us each time someone answers" checked={emails.notification.enabled} onChange={(v) => setEmails({ notification: { ...emails.notification, enabled: v } })} />

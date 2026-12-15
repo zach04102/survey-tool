@@ -44,3 +44,20 @@ The admin side accepts Google sign-in from `ADMIN_DOMAIN` accounts listed in `AD
 
 The backend checks each Google ID token with Google (audience, issuer, expiry, verified email, hosted domain, allowlist).
 Sign-ins last about an hour; after that the page asks you to sign in again.
+
+## Sending invites and reminders
+
+Recipients > **Send invites** / **Send reminders** email each person their own link from Gmail, through the Apps Script backend.
+
+Safety checks, all enforced by the backend:
+- `SENDING_ENABLED` in Settings must be TRUE (it starts FALSE). Turn it back off when you're done.
+- Only an admin signed in with Google can send; the admin key can't.
+- The survey must be Open, and the email must contain `{link}`.
+- Before every send, the sender must email themselves a test of that exact email and sender (good for 24 hours).
+- The sender types the number of people; the backend refuses if that or the list differs from what it would send now.
+- Each person gets one invite, ever, and a reminder at most every 3 days; people who answered are skipped.
+- One send is capped at `MAX_PER_SEND` (default 50). Sends are never retried automatically.
+- Every email is logged in the **Send log** tab.
+
+From: the account that runs the Sheet, or any verified Gmail "Send mail as" alias on it. Sending needs Gmail permission:
+run **Survey tool > Set up** once after this update and approve.

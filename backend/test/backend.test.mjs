@@ -271,3 +271,147 @@ test('bad survey ids are refused', () => {
   const r = admin('save', { survey: { id: 'Bad Id!', sections: [] } });
   assert.equal(r.ok, false);
 });
+
+/* ---------- Sending invites and reminders ---------- */
+
+function sendSetup({ enabled = true } = {}) {
+  const t = setup();
+  const { ss, gs, admin } = t;
+  setSetting(ss, 'GOOGLE_CLIENT_ID', CLIENT);
+  if (enabled) setSetting(ss, 'SENDING_ENABLED', 'TRUE');
+  gs.tokeninfo.zach = { status: 200, body: claims({ name: 'Zach Smith' }) };
+  const s = admin('get', { id: 'yellow-signup' }).survey;
+  s.emails.invite = { subject: 'Form for {organization}', body: 'Hi {name},\n\n{link}\n\nThanks,\n{sender}' };
+  s.emails.reminder = { subject: 'Reminder: {organization}', body: 'Hi {name}, {link}' };
+  assert.equal(admin('save', { survey: s }).ok, true);
+  const rows = admin('recipients', { id: 'yellow-signup' }).rows;
+  admin('saveRecipients', { id: 'yellow-signup', rows: [...rows,
+    { organization: 'Fort Cherry', name: 'Lindsey', email: 'lindsey@fortcherry.org' },
+    { organization: 'Weld', name: 'Fred', email: 'fred@weld.org' },
+    { organization: 'No Email District', name: 'Pat', email: '' }] });
+  const g = (op, extra = {}) => gs.post({ action: 'admin', idToken: 'zach', op, ...extra });
+  const sender = { from: 'zach@unitegps.com', fromName: 'Zach Smith', replyTo: 'zach@unitegps.com' };
+  const tokensFor = (orgs) => admin('recipients', { id: 'yellow-signup' }).rows.filter((r) => orgs.includes(r.organization)).map((r) => r.token);
+  return { ...t, g, sender, tokensFor };
+}
+
+test('senders lists the account and verified aliases, and whether sending is on', () => {
+  const { g } = sendSetup({ enabled: false });
+  const r = g('senders');
+  assert.deepEqual(r.accounts.map((a) => a.email), ['zach@unitegps.com', 'success@unitegps.com']);
+  assert.equal(r.me.email, 'zach@unitegps.com');
+  assert.equal(r.me.name, 'Zach Smith');
+  assert.equal(r.sendingEnabled, false);
+});
+
+test('sending: off switch, test first, exact count, no double sends', () => {
+  const { gs, ss, g, sender, tokensFor } = sendSetup({ enabled: false });
+  const both = tokensFor(['Fort Cherry', 'Weld']);
+  const send = (extra = {}) => g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: both, confirm: 2, ...extra });
+
+  // 1. Master switch off.
+  assert.match(send().error, /SENDING_ENABLED/);
+  setSetting(ss, 'SENDING_ENABLED', 'TRUE');
+
+  // 2. No test yet.
+  assert.equal(send().error, 'test');
+
+  // 3. Test goes only to the signed-in admin.
+  assert.equal(g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender }).ok, true);
+  assert.equal(gs.gmail.length, 1);
+  assert.equal(gs.gmail[0].to, 'zach@unitegps.com');
+  assert.match(gs.gmail[0].subject, /^\[Test\] Form for Fort Cherry/);
+
+  // 4. Changing the sender after the test needs a new test.
+  assert.equal(send({ fromName: 'Someone else' }).error, 'test');
+
+  // 5. Wrong count or list is refused.
+  assert.equal(send({ confirm: 3 }).error, 'changed');
+  assert.equal(send({ tokens: both.slice(0, 1), confirm: 1 }).error, 'changed');
+  assert.equal(gs.gmail.length, 1);
+
+  // 6. The real send: only the two with emails who haven't answered (Billings answered, one has no email).
+  const r = send();
+  assert.equal(r.ok, true);
+  assert.equal(r.sent, 2);
+  const real = gs.gmail.slice(1);
+  assert.deepEqual(real.map((m) => m.to).sort(), ['fred@weld.org', 'lindsey@fortcherry.org']);
+  const fc = real.find((m) => m.to === 'lindsey@fortcherry.org');
+  assert.equal(fc.subject, 'Form for Fort Cherry');
+  assert.match(fc.from, /^Zach Smith <zach@unitegps.com>$/);
+  assert.equal(fc.replyTo, 'zach@unitegps.com');
+  const link = r.rows.find((x) => x.organization === 'Fort Cherry').link;
+  assert.ok(fc.body.includes(link) && fc.body.includes('Hi Lindsey') && fc.body.endsWith('Zach Smith'));
+  assert.ok(r.rows.find((x) => x.organization === 'Weld').invited);
+
+  // 7. Clicking Send again sends nothing: everyone's invited now.
+  assert.equal(send().error, 'changed');
+  assert.equal(gs.gmail.length, 3);
+
+  // 8. Logged.
+  const sl = ss.getSheetByName('Send log');
+  const log = sl.getRange(1, 1, sl.getLastRow(), 8).getValues();
+  assert.equal(log.length, 1 + 3);
+  assert.deepEqual(log.slice(1).map((l) => l[2]), ['invite test', 'invite', 'invite']);
+});
+
+test('reminders go only to invited people who haven\'t answered, at most every few days', () => {
+  const { gs, g, sender, tokensFor, admin } = sendSetup();
+  const inv = tokensFor(['Fort Cherry', 'Weld']);
+  g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  assert.equal(g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: inv, confirm: 2 }).sent, 2);
+
+  // Weld answers.
+  const weld = admin('recipients', { id: 'yellow-signup' }).rows.find((r) => r.organization === 'Weld');
+  assert.equal(gs.post({ action: 'submit', token: weld.token, data: goodAnswers }).ok, true);
+
+  const fc = tokensFor(['Fort Cherry']);
+  const remind = () => g('send', { id: 'yellow-signup', kind: 'reminder', ...sender, tokens: fc, confirm: 1 });
+  assert.equal(remind().error, 'test'); // reminders need their own test
+  g('sendTest', { id: 'yellow-signup', kind: 'reminder', ...sender });
+  assert.equal(remind().sent, 1);
+  assert.equal(gs.gmail.at(-1).to, 'lindsey@fortcherry.org');
+  assert.equal(gs.gmail.at(-1).subject, 'Reminder: Fort Cherry');
+  // Not again right away.
+  assert.equal(remind().error, 'changed');
+});
+
+test('sending needs Google sign-in, an open survey, an allowed From and {link}', () => {
+  const { gs, g, sender, tokensFor, admin, key } = sendSetup();
+  const both = tokensFor(['Fort Cherry', 'Weld']);
+  assert.match(gs.post({ action: 'admin', key, op: 'sendTest', id: 'yellow-signup', kind: 'invite', ...sender }).error, /Sign in with Google/);
+  assert.match(g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender, from: 'pending@unitegps.com' }).error, /can't send as/);
+  assert.match(g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender, from: 'chris@unitegps.com' }).error, /can't send as/);
+  // An alias works.
+  assert.equal(g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender, from: 'success@unitegps.com', fromName: 'UniteGPS Customer Success' }).ok, true);
+  assert.match(gs.gmail.at(-1).from, /<success@unitegps.com>$/);
+
+  const s = admin('get', { id: 'yellow-signup' }).survey;
+  s.emails.invite.body = 'Hi {name}, no link here';
+  admin('save', { survey: s });
+  assert.match(g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender }).error, /\{link\}/);
+
+  s.emails.invite.body = 'Hi {name}, {link}';
+  s.status = 'draft';
+  admin('save', { survey: s });
+  g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  assert.match(g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: both, confirm: 2 }).error, /Open the survey/);
+});
+
+test('a failed email is reported and that person stays un-invited', () => {
+  const { gs, g, sender, tokensFor } = sendSetup();
+  const both = tokensFor(['Fort Cherry', 'Weld']);
+  gs.gmailFail.add('fred@weld.org');
+  g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  const r = g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: both, confirm: 2 });
+  assert.equal(r.sent, 1);
+  assert.equal(r.failed.length, 1);
+  assert.equal(r.rows.find((x) => x.organization === 'Weld').invited, '');
+});
+
+test('MAX_PER_SEND caps one send', () => {
+  const { ss, g, sender, tokensFor } = sendSetup();
+  setSetting(ss, 'MAX_PER_SEND', '1');
+  g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  assert.match(g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: tokensFor(['Fort Cherry', 'Weld']), confirm: 2 }).error, /limited to 1/);
+});

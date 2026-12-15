@@ -207,3 +207,21 @@ table.grid td input.bad { border-color: var(--error); }
   text-decoration: underline; cursor: pointer;
 }
 .gate .link-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+
+/* Send invites / reminders */
+.modal.send-dialog { width: min(640px, 100%); }
+.send-dialog h2 { font-size: 20px; margin-bottom: 4px; }
+.send-step { margin-top: 20px; }
+.send-step h3 { font-size: 14px; font-weight: 600; margin: 0 0 6px; }
+.send-step > .btn { margin-top: 8px; }
+.ed-grid.two > .ed-field { flex: 1 1 200px; }
+.ed-field select { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+.email-preview { border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); padding: 12px 14px; font-size: 13px; }
+.email-preview > div { display: flex; gap: 8px; padding: 2px 0; }
+.email-preview > div > span { width: 64px; flex: none; color: var(--text-muted); }
+.email-preview pre { white-space: pre-wrap; font: 400 14px/20px var(--font); margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+.send-list { list-style: none; margin: 4px 0; padding: 0; max-height: 180px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.send-list li { padding: 6px 10px; border-top: 1px solid var(--border); }
+.send-list li:first-child { border-top: 0; }
+.send-dialog details summary { cursor: pointer; margin-top: 8px; }
+.send-dialog .notice ul { margin: 6px 0 0; padding-left: 18px; }

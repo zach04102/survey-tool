@@ -3,6 +3,7 @@ import type { RecipientRow, SurveySummary } from '../api';
 import type { Survey } from '../survey/types';
 import type { AdminCtx } from './AdminApp';
 import { StatusPill } from './AdminApp';
+import { SendDialog, sendPlan, type SendKind } from './SendDialog';
 import { CopyButton, copyText, Pagination, PlusIcon, RowMenu, ShowingLine, toast, useConfirm, Chip } from '../components/ui';
 
 const PER_PAGE = 25;
@@ -37,10 +38,13 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const [copied, setCopied] = useState('');
   const [filter, setFilter] = useState('');
   const [page, setPage] = useState(1);
+  const [sending, setSending] = useState<SendKind | null>(null);
+  const [fullRows, setFullRows] = useState<RecipientRow[]>([]);
   const confirmDel = useConfirm();
   const dirtyRef = useRef(false);
 
   const load = (r: RecipientRow[]) => {
+    setFullRows(r);
     const rs = r.map((x) => ({ ...x, key: x.token }));
     setRows(rs); setSavedJson(JSON.stringify(rs.map(strip)));
   };
@@ -101,6 +105,10 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
           {dirty && <Chip tone="warning">Unsaved changes</Chip>}
         </div>
         <span className="spacer" />
+        <button className="btn outline" type="button" onClick={() => setSending('invite')} disabled={dirty || !rows.some((r) => r.link)}
+          title={dirty ? 'Save your changes first' : `${sendPlan(fullRows, 'invite').go.length} not invited yet`}>Send invites</button>
+        <button className="btn outline" type="button" onClick={() => setSending('reminder')} disabled={dirty || !rows.some((r) => r.invited)}
+          title={dirty ? 'Save your changes first' : 'Only people who were invited and haven\'t answered'}>Send reminders</button>
         <button className="btn outline" type="button" onClick={() => copy(allLinks(), 'all')} disabled={!rows.some((r) => r.link) || dirty}>{copied === 'all' ? 'Copied' : 'Copy all links'}</button>
         <button className="btn" type="button" onClick={save} disabled={!dirty || busy}>{busy ? 'Saving…' : dirty ? 'Save and make links' : 'Saved'}</button>
       </div>
@@ -137,7 +145,10 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
                 <td><input value={r.organization} onChange={(e) => upd(r.key, { organization: e.target.value })} aria-label={orgLabel} /></td>
                 <td><input value={r.name} onChange={(e) => upd(r.key, { name: e.target.value })} aria-label="Name" /></td>
                 <td><input value={r.email} onChange={(e) => upd(r.key, { email: e.target.value })} aria-label="Email" className={r.email && !EMAIL_RE.test(r.email) ? 'bad' : ''} /></td>
-                <td>{r.status === 'Submitted' ? <Chip tone="success">Answered</Chip> : r.token ? <Chip>Waiting</Chip> : <Chip tone="info">New</Chip>}</td>
+                <td>{r.status === 'Submitted' ? <Chip tone="success">Answered</Chip>
+                  : r.reminded ? <Chip tone="warning" title={`Invited ${r.invited}. Reminded ${r.reminded}.`}>Reminded</Chip>
+                  : r.invited ? <Chip tone="info" title={`Invited ${r.invited}`}>Invited</Chip>
+                  : r.token ? <Chip title="Has a link, no invite sent yet">Not sent</Chip> : <Chip tone="info">New</Chip>}</td>
                 <td>{r.link ? <CopyButton value={r.link} text="Copy link" what={`link for ${r.organization || r.name}`} /> : <span className="hint cell-hint">After saving</span>}</td>
                 <td className="cell-menu"><RowMenu label={`Actions for ${r.organization || r.name || 'this row'}`} items={[
                   ...(r.link ? [{ label: 'Open their link', onClick: () => window.open(r.link, '_blank', 'noopener') }] : []),
@@ -155,6 +166,9 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
         <Pagination page={cur} pages={pages} onPage={setPage} />
       </div>
       {confirmDel.node}
+      {sending && survey && (
+        <SendDialog ctx={ctx} survey={survey} rows={fullRows} kind={sending} onClose={() => setSending(null)} onRows={(r) => load(r)} />
+      )}
     </main>
   );
 }

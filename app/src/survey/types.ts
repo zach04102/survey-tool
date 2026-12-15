@@ -72,7 +72,13 @@ export interface EmailSettings {
     to: string;
     subject: string;
   };
+  /** Sent from Recipients > Send invites. {link}, {name}, {organization}, {deadline}, {title} and {sender} are filled in. */
+  invite?: OutreachEmail;
+  /** Sent from Recipients > Send reminders, to people who were invited and haven't answered. */
+  reminder?: OutreachEmail;
 }
+
+export interface OutreachEmail { subject: string; body: string }
 
 export interface Survey {
   /** Stable id (letters, numbers, dashes). Set once when the survey is created. */

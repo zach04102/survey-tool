@@ -33,16 +33,26 @@ var RECIPIENT_COLS = {
   email: ['Email', 'Contact email'],
   link: ['Link'],
   status: ['Status'],
-  submitted: ['Submitted at']
+  submitted: ['Submitted at'],
+  invited: ['Invited at'],
+  reminded: ['Reminded at']
 };
-var RECIPIENT_HEADERS = ['Token', 'Organization', 'Name', 'Email', 'Link', 'Status', 'Submitted at'];
+var RECIPIENT_HEADERS = ['Token', 'Organization', 'Name', 'Email', 'Link', 'Status', 'Submitted at', 'Invited at', 'Reminded at'];
+var SEND_LOG_TAB = 'Send log';
+var SEND_LOG_HEADERS = ['Sent at', 'Survey', 'Kind', 'Sent by', 'From', 'To', 'Organization', 'Result'];
+/** Reminders skip anyone reminded more recently than this. */
+var REMINDER_GAP_DAYS = 3;
+/** A test email counts for this long. */
+var TEST_VALID_HOURS = 24;
 var DEFAULT_SETTINGS = [
   ['PAGE_URL', 'https://zach04102.github.io/survey-tool/', 'Address of the survey page. Links are built from it.'],
   ['ADMIN_URL', 'https://zach04102.github.io/survey-tool/#/admin', 'Address of the admin side.'],
   ['GOOGLE_CLIENT_ID', '', 'OAuth client ID for admin sign-in (Google Cloud > APIs & Services > Credentials). Blank turns Google sign-in off.'],
   ['ADMIN_DOMAIN', 'unitegps.com', 'Google Workspace domain every admin must belong to.'],
   ['ADMIN_EMAILS', 'zach@unitegps.com', 'Who can sign in to the admin side with Google (comma-separated).'],
-  ['ALLOW_ADMIN_KEY', 'TRUE', 'TRUE lets the admin key still work. Set FALSE once Google sign-in works.']
+  ['ALLOW_ADMIN_KEY', 'TRUE', 'TRUE lets the admin key still work. Set FALSE once Google sign-in works.'],
+  ['SENDING_ENABLED', 'FALSE', 'Master switch for invite and reminder emails. Keep FALSE until you are ready to send; set it back to FALSE when done.'],
+  ['MAX_PER_SEND', '50', 'Most emails one click of Send can send.']
 ];
 var MAX_DEFINITION = 49000; // a Sheet cell holds 50,000 characters
 
@@ -74,6 +84,9 @@ function setupSurveyTool() {
   if (missing.length) settings.getRange(settings.getLastRow() + 1, 1, missing.length, 3).setValues(missing);
 
   if (!findSurveyRow_(STARTER_SURVEY.id)) migrateYellow_(ss);
+  ensureTab_(ss, SEND_LOG_TAB, SEND_LOG_HEADERS);
+  // Asks for Gmail permission here (in the Sheet) rather than failing later on the admin page.
+  try { sendAsList_(); } catch (e) { Logger.log('Gmail not ready: ' + e); }
 
   var key = adminKey_();
   var msg = 'Survey tool is set up.\n\nAdmin key (keep it private):\n' + key +
@@ -313,12 +326,12 @@ function sendEmails_(survey, recipient, answers) {
 
 /* ---------- Admin ---------- */
 
-/** Who is asking: a signed-in admin's email, 'admin key', or null. */
+/** Who is asking: {email, name, google} for a signed-in admin, {google:false} for the admin key, or null. */
 function adminWho_(body) {
   var s = getSettings_();
   if (body.idToken) return verifyGoogleAdmin_(String(body.idToken), s);
   var key = PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
-  if (keyAllowed_(s) && key && String(body.key || '') === key) return 'admin key';
+  if (keyAllowed_(s) && key && String(body.key || '') === key) return { email: '', name: '', google: false };
   return null;
 }
 
@@ -355,7 +368,7 @@ function verifyGoogleAdmin_(idToken, s) {
     allowed.indexOf(email) !== -1;
   if (!ok) return null;
   if (!hit) cache.put(ck, JSON.stringify(info), Math.max(1, Math.min(300, Math.floor((expMs - Date.now()) / 1000))));
-  return email;
+  return { email: email, name: String(info.name || ''), google: true };
 }
 
 function admin_(body) {
@@ -365,15 +378,198 @@ function admin_(body) {
     return { ok: false, error: 'auth' };
   }
   switch (body.op) {
-    case 'ping': return { ok: true, who: who };
+    case 'ping': return { ok: true, who: who.email || 'admin key' };
     case 'list': return { ok: true, surveys: listSurveys_(), sheetUrl: ss_().getUrl(), pageUrl: getSettings_().PAGE_URL };
     case 'get': return { ok: true, survey: requireSurvey_(body.id).def };
     case 'save': return withLock_(function () { return { ok: true, survey: saveSurvey_(body.survey) }; });
     case 'recipients': return { ok: true, rows: readRecipients_(requireSurvey_(body.id)) };
     case 'saveRecipients': return withLock_(function () { return { ok: true, rows: saveRecipients_(requireSurvey_(body.id), body.rows || []) }; });
     case 'responses': return { ok: true, table: readResponses_(requireSurvey_(body.id)) };
+    case 'senders': return senders_(who);
+    case 'sendTest': return sendTest_(who, body);
+    case 'send': return withLock_(function () { return sendBatch_(who, body); });
     default: return { ok: false, error: 'Unknown request.' };
   }
+}
+
+/* ---------- Sending invites and reminders ----------
+ *
+ * Safety: nothing sends unless SENDING_ENABLED is TRUE in Settings, the survey is Open, the sender signed in
+ * with Google, and that person sent themselves a test of the exact same email (same template and sender)
+ * in the last day. The page also makes them type how many people will get it, and the server refuses if
+ * that number or the list of people doesn't match what it would send now. Each person gets one invite
+ * ever, and a reminder at most every few days, so a repeated click can't double-send. Every email is logged.
+ */
+
+var GMAIL_SCOPES_HINT = 'Run Survey tool > Set up in the Sheet once to approve sending email.';
+
+function sendingEnabled_(s) {
+  return String(setting_(s, 'SENDING_ENABLED')).toUpperCase() === 'TRUE';
+}
+
+/** Addresses this account can send as: its own plus any verified Gmail "Send mail as" aliases. */
+function sendAsList_() {
+  var list = Gmail.Users.Settings.SendAs.list('me').sendAs || [];
+  return list.filter(function (a) { return a.isPrimary || a.verificationStatus === 'accepted'; })
+    .map(function (a) { return { email: String(a.sendAsEmail).toLowerCase(), name: String(a.displayName || ''), primary: !!a.isPrimary }; });
+}
+
+function senders_(who) {
+  var s = getSettings_();
+  var accounts = [];
+  var error = '';
+  try { accounts = sendAsList_(); } catch (e) { error = GMAIL_SCOPES_HINT; }
+  return { ok: true, me: { email: who.email, name: who.name, google: who.google }, accounts: accounts,
+    sendingEnabled: sendingEnabled_(s), maxPerSend: maxPerSend_(s), reminderGapDays: REMINDER_GAP_DAYS, error: error };
+}
+
+function maxPerSend_(s) {
+  var n = parseInt(setting_(s, 'MAX_PER_SEND'), 10);
+  return n > 0 ? Math.min(n, 200) : 50;
+}
+
+/** The kind's template from the saved survey, or an error. */
+function sendTemplate_(def, kind) {
+  if (kind !== 'invite' && kind !== 'reminder') throw new Error('Unknown email kind.');
+  var t = (def.emails || {})[kind] || {};
+  if (!String(t.subject || '').trim() || !String(t.body || '').trim()) throw new Error('Write the ' + kind + ' email first (Edit survey > Emails), then save the survey.');
+  if (String(t.body).indexOf('{link}') === -1) throw new Error('The ' + kind + ' email needs {link} in it, or people won\'t get their link.');
+  return { subject: String(t.subject), body: String(t.body) };
+}
+
+/** Checks the sender settings: a signed-in admin, an address this account can send as, a sane name and reply-to. */
+function sender_(who, body) {
+  if (!who.google) throw new Error('Sign in with Google to send email. The admin key can\'t send.');
+  var from = String(body.from || '').trim().toLowerCase();
+  var ok = sendAsList_().some(function (a) { return a.email === from; });
+  if (!ok) throw new Error('This account can\'t send as ' + (from || 'that address') + '.');
+  var name = String(body.fromName || '').replace(/[\r\n"<>]/g, '').trim().slice(0, 80);
+  var replyTo = String(body.replyTo || '').trim();
+  if (replyTo && !EMAIL_RE.test(replyTo)) throw new Error('Check the reply-to address.');
+  return { from: from, name: name, replyTo: replyTo };
+}
+
+function sendVars_(def, r, snd) {
+  var v = templateVars(def, r);
+  v.link = r.link;
+  v.title = def.title || '';
+  v.sender = snd.name;
+  return v;
+}
+
+/** Who would get this kind of email now, and who is skipped and why. */
+function sendPlan_(sv, kind) {
+  var rows = readRecipients_(sv);
+  var now = Date.now();
+  var go = [], skip = [];
+  rows.forEach(function (r) {
+    var why = '';
+    if (!r.token || !r.link) why = 'No link yet';
+    else if (!EMAIL_RE.test(r.email)) why = 'No email';
+    else if (r.status === 'Submitted') why = 'Already answered';
+    else if (kind === 'invite' && r.invited) why = 'Already invited';
+    else if (kind === 'reminder' && !r.invited) why = 'Not invited yet';
+    else if (kind === 'reminder' && r.reminded && now - new Date(r.reminded).getTime() < REMINDER_GAP_DAYS * 864e5) why = 'Reminded in the last ' + REMINDER_GAP_DAYS + ' days';
+    (why ? skip : go).push({ token: r.token, organization: r.organization, name: r.name, email: r.email, link: r.link, why: why });
+  });
+  return { go: go, skip: skip };
+}
+
+function testKey_(who, def, kind) {
+  return 'test:' + who.email + ':' + def.id + ':' + kind;
+}
+
+/** A fingerprint of exactly what would be sent: template plus sender. Changing either needs a new test. */
+function sendSig_(tpl, snd) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify([tpl.subject, tpl.body, snd.from, snd.name, snd.replyTo]), Utilities.Charset.UTF_8);
+  return Utilities.base64Encode(bytes);
+}
+
+function sendTest_(who, body) {
+  var sv = requireSurvey_(body.id);
+  var def = sv.def;
+  var kind = String(body.kind || '');
+  var tpl = sendTemplate_(def, kind);
+  var snd = sender_(who, body);
+  var plan = sendPlan_(sv, kind);
+  var sample = plan.go[0] || plan.skip.filter(function (r) { return r.link; })[0] ||
+    { organization: 'Sample ' + (def.orgLabel || 'Organization'), name: 'Sample person', email: who.email, link: String(getSettings_().PAGE_URL || '') + '?d=sample' };
+  var vars = sendVars_(def, sample, snd);
+  gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: who.email,
+    subject: '[Test] ' + fillTemplate(tpl.subject, def, {}, vars),
+    body: '(Test: this is what ' + (sample.organization || sample.name) + ' would get. Their link works, so don\'t submit through it.)\n\n' + fillTemplate(tpl.body, def, {}, vars) });
+  PropertiesService.getScriptProperties().setProperty(testKey_(who, def, kind), JSON.stringify({ at: Date.now(), sig: sendSig_(tpl, snd) }));
+  logSend_([[new Date(), def.title, kind + ' test', who.email, snd.from, who.email, sample.organization || '', 'Sent']]);
+  return { ok: true, to: who.email };
+}
+
+function sendBatch_(who, body) {
+  var s = getSettings_();
+  if (!sendingEnabled_(s)) throw new Error('Sending is turned off. In the Sheet\'s Settings tab, set SENDING_ENABLED to TRUE.');
+  var sv = requireSurvey_(body.id);
+  var def = sv.def;
+  if (def.status !== 'open') throw new Error('Open the survey before sending. Links don\'t work while it\'s ' + (def.status || 'a draft') + '.');
+  var kind = String(body.kind || '');
+  var tpl = sendTemplate_(def, kind);
+  var snd = sender_(who, body);
+
+  var t = JSON.parse(PropertiesService.getScriptProperties().getProperty(testKey_(who, def, kind)) || 'null');
+  if (!t || t.sig !== sendSig_(tpl, snd) || Date.now() - t.at > TEST_VALID_HOURS * 36e5) {
+    return { ok: false, error: 'test', message: 'Send yourself a test of this exact email first. Changing the email or the sender needs a new test.' };
+  }
+
+  var plan = sendPlan_(sv, kind);
+  var want = (body.tokens || []).map(String).sort();
+  var have = plan.go.map(function (r) { return r.token; }).sort();
+  if (Number(body.confirm) !== have.length || want.join(',') !== have.join(',')) {
+    return { ok: false, error: 'changed', message: 'The list of people changed since you reviewed it. Review it again before sending.' };
+  }
+  if (!have.length) throw new Error('Nobody to send to.');
+  var max = maxPerSend_(s);
+  if (have.length > max) throw new Error('That\'s ' + have.length + ' emails; one send is limited to ' + max + ' (MAX_PER_SEND in Settings).');
+
+  var sh = sheetById_(sv.recipientsId);
+  ensureColumns_(sh, ['Invited at', 'Reminded at']);
+  var c = recipientCols_(sh);
+  var col = kind === 'invite' ? c.invited : c.reminded;
+  var sent = [], failed = [], log = [];
+  plan.go.forEach(function (r) {
+    var result = 'Sent';
+    try {
+      var vars = sendVars_(def, r, snd);
+      gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: r.email,
+        subject: fillTemplate(tpl.subject, def, {}, vars), body: fillTemplate(tpl.body, def, {}, vars) });
+      // Mark right away, so a retry or a second click never sends to the same person twice.
+      var row = findRowByValue_(sh, c.token, r.token);
+      if (row) sh.getRange(row, col).setValue(new Date());
+      sent.push(r.token);
+    } catch (e) {
+      result = 'Failed: ' + (e && e.message ? e.message : e);
+      failed.push({ token: r.token, organization: r.organization, email: r.email, error: String(e && e.message ? e.message : e) });
+    }
+    log.push([new Date(), def.title, kind, who.email, snd.from, r.email, r.organization, result]);
+  });
+  logSend_(log);
+  return { ok: true, sent: sent.length, failed: failed, rows: readRecipients_(sv) };
+}
+
+function logSend_(rows) {
+  if (!rows.length) return;
+  var sh = ensureTab_(ss_(), SEND_LOG_TAB, SEND_LOG_HEADERS);
+  sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+}
+
+/** Sends one plain-text email through Gmail, from the account or one of its aliases. */
+function gmailSend_(m) {
+  var enc = function (t) { return '=?UTF-8?B?' + Utilities.base64Encode(t, Utilities.Charset.UTF_8) + '?='; };
+  var from = m.name ? enc(m.name) + ' <' + m.from + '>' : m.from;
+  var head = ['From: ' + from, 'To: ' + m.to];
+  if (m.replyTo) head.push('Reply-To: ' + m.replyTo);
+  head.push('Subject: ' + enc(String(m.subject).replace(/[\r\n]+/g, ' ')), 'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64');
+  var b64 = Utilities.base64Encode(m.body, Utilities.Charset.UTF_8).replace(/(.{76})/g, '$1\r\n');
+  var raw = Utilities.base64EncodeWebSafe(head.join('\r\n') + '\r\n\r\n' + b64, Utilities.Charset.UTF_8);
+  Gmail.Users.Messages.send({ raw: raw }, 'me');
 }
 
 function withLock_(fn) {
@@ -447,7 +643,7 @@ function readRecipients_(s) {
   return vals.map(function (r) {
     var get = function (k) { return c[k] ? String(r[c[k] - 1]).trim() : ''; };
     return { token: get('token'), organization: get('organization'), name: get('name'), email: get('email'),
-      link: get('link'), status: get('status'), submitted: get('submitted') };
+      link: get('link'), status: get('status'), submitted: get('submitted'), invited: get('invited'), reminded: get('reminded') };
   }).filter(function (r) { return r.token || r.organization || r.name || r.email; });
 }
 
@@ -458,7 +654,7 @@ function readRecipients_(s) {
 function saveRecipients_(s, rows) {
   var sh = sheetById_(s.recipientsId);
   var c = recipientCols_(sh);
-  ['token', 'organization', 'name', 'email', 'link', 'status', 'submitted'].forEach(function (k, i) {
+  ['token', 'organization', 'name', 'email', 'link', 'status', 'submitted', 'invited', 'reminded'].forEach(function (k, i) {
     if (!c[k]) { var col = sh.getLastColumn() + 1; sh.getRange(1, col).setValue(RECIPIENT_HEADERS[i]).setFontWeight('bold'); c[k] = col; }
   });
   var width = sh.getLastColumn();
