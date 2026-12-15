@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { DatePicker } from './ui';
 import type { Answers, Field } from '../survey/types';
 import { yearFor } from '../survey/core.js';
 import { ICONS } from '../survey/icons';
@@ -46,7 +47,19 @@ export function FieldView(p: FieldProps) {
         <div className="field"><a className="btn secondary" href={field.url} target="_blank" rel="noopener">{field.label}</a></div>
       ) : null;
 
-    case 'text': case 'email': case 'tel': case 'date': case 'textarea': {
+    case 'date':
+      return (
+        <div className={cls('field')}>
+          <label className={legendCls} htmlFor={field.id}>{field.label}</label>
+          {field.hint && <p className="hint">{field.hint}</p>}
+          <DatePicker id={field.id} value={str(value)} onChange={(v) => onChange(field.id, v)} invalid={!!error}
+            describedBy={error ? `${field.id}-msg` : undefined} buttonRef={(el) => register(field.id, el)}
+            onClose={() => p.onBlurCheck(field, false)} />
+          {msg}
+        </div>
+      );
+
+    case 'text': case 'email': case 'tel': case 'textarea': {
       const v = str(value);
       const common = {
         id: field.id, name: field.id, value: v, maxLength: field.maxLength || undefined,
@@ -62,7 +75,7 @@ export function FieldView(p: FieldProps) {
         <div className={cls('field')}>
           <label className={legendCls} htmlFor={field.id}>{field.label}</label>
           {field.hint && <p className="hint">{field.hint}</p>}
-          {field.type === 'textarea' ? <textarea {...common} /> : <input type={field.type} {...common} required={field.required} />}
+          {field.type === 'textarea' ? <textarea {...common} /> : <input type={field.type as 'text' | 'email' | 'tel'} {...common} required={field.required} />}
           {field.type === 'textarea' && left <= 200 && <div className="counter">{left} characters left</div>}
           {msg}
         </div>

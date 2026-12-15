@@ -3,6 +3,12 @@ import { createRoot } from 'react-dom/client';
 import { RespondentApp } from './App';
 import '@fontsource-variable/dm-sans';
 import './styles.css';
+import './components/ui.css';
+import { applyTheme, watchSystem } from './theme';
+import { Toaster } from './components/ui';
+
+applyTheme();
+watchSystem();
 
 // The admin side loads separately so recipients never download it.
 const AdminApp = lazy(() => import('./admin/AdminApp'));
@@ -18,4 +24,4 @@ function Root() {
   return <RespondentApp />;
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><Root /></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><Root /><Toaster /></StrictMode>);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { admin, AuthError, type SurveySummary } from '../api';
 import type { Survey } from '../survey/types';
 import { slugify } from '../survey/core.js';
@@ -7,6 +7,8 @@ import { importSurvey, ImportError } from './importSurvey';
 import { Editor } from './Editor';
 import { Recipients } from './Recipients';
 import { Responses } from './Responses';
+import { Chip, CountBadge, Dialog, EditIcon, InboxIcon, ListIcon, MoonIcon, PeopleIcon, PlusIcon, SheetIcon, SignOutIcon, SunIcon } from '../components/ui';
+import { getPref, resolved, setPref } from '../theme';
 import './admin.css';
 
 const KEY_STORE = 'survey-admin-key';
@@ -26,7 +28,13 @@ export interface AdminCtx {
   go: (route: string) => void;
   sheetUrl: string;
   pageUrl: string;
+  /** Share a fresh survey list with the sidebar and home page. */
+  setList: (surveys: SurveySummary[]) => void;
+  /** A screen with unsaved edits registers a check; leaving it then asks first. */
+  setGuard: (dirty: (() => boolean) | null) => void;
 }
+
+const BASE = import.meta.env.BASE_URL;
 
 export default function AdminApp({ route }: { route: string }) {
   const [key, setKey] = useState(storedKey);
@@ -51,42 +59,114 @@ export default function AdminApp({ route }: { route: string }) {
       .catch((e) => { if (e instanceof AuthError) signOut(); else setLoadError(e.message); });
   }, [key, signOut]);
 
+  const [list, setList] = useState<SurveySummary[] | null>(null);
+  const guard = useRef<(() => boolean) | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+
+  // Leaving a screen with unsaved edits by the back button or a typed link: ask first.
+  const lastRoute = useRef(route);
+  useEffect(() => {
+    if (route === lastRoute.current) return;
+    if (guard.current?.() && pending === null) {
+      const to = route;
+      history.replaceState(null, '', '#/admin' + lastRoute.current);
+      setPending(to);
+      return;
+    }
+    lastRoute.current = route;
+  }, [route]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (key && !checked && loadError) {
     return (
       <div className="admin gate"><div className="card">
+        <img className="logo full gate-logo" src={`${BASE}brand/yellow-wordmark.svg`} alt="yellow." />
+        <img className="logo reversed gate-logo" src={`${BASE}brand/yellow-wordmark-reversed.svg`} alt="" aria-hidden="true" />
         <h1>Survey admin</h1>
-        <div className="notice error">{loadError}</div>
+        <div className="notice error">We couldn't reach the survey Sheet. {loadError}</div>
         <div className="actions">
           <button className="btn" type="button" onClick={() => { setLoadError(''); setKey(''); setTimeout(() => setKey(storedKey()), 0); }}>Try again</button>
-          <button className="btn secondary" type="button" onClick={signOut}>Sign out</button>
+          <button className="btn outline" type="button" onClick={signOut}>Sign out</button>
         </div>
       </div></div>
     );
   }
   if (!key || !checked) return <KeyGate onKey={(k, remember) => { storeKey(k, remember); setKey(k); }} checking={!!key && !checked} />;
 
-  const ctx: AdminCtx = { key, call, go: (r) => { location.hash = '#/admin' + r; }, ...meta };
+  const go = (r: string) => {
+    if (guard.current?.()) { setPending(r); return; }
+    location.hash = '#/admin' + r;
+  };
+  const ctx: AdminCtx = {
+    key, call, go, ...meta,
+    setList: (l) => setList(l),
+    setGuard: (g) => { guard.current = g; },
+  };
+  const surveys = list || firstList;
   const m = /^\/s\/([a-z0-9-]+)\/(edit|recipients|responses)$/.exec(route);
+  const current = m ? surveys?.find((x) => x.id === m[1]) : undefined;
   let body: React.ReactNode;
-  if (m && m[2] === 'edit') body = <Editor ctx={ctx} id={m[1]} />;
-  else if (m && m[2] === 'recipients') body = <Recipients ctx={ctx} id={m[1]} />;
-  else if (m && m[2] === 'responses') body = <Responses ctx={ctx} id={m[1]} />;
+  let pageName = 'Surveys';
+  if (m && m[2] === 'edit') { body = <Editor ctx={ctx} id={m[1]} />; pageName = 'Edit survey'; }
+  else if (m && m[2] === 'recipients') { body = <Recipients ctx={ctx} id={m[1]} />; pageName = 'Recipients'; }
+  else if (m && m[2] === 'responses') { body = <Responses ctx={ctx} id={m[1]} />; pageName = 'Responses'; }
   else body = <SurveyList ctx={ctx} initial={firstList} onUsed={() => setFirstList(null)} />;
 
+  const nav = (r: string, label: string, icon: React.ReactNode, extra?: React.ReactNode) => {
+    const on = route === r || (r === '' && !m);
+    return (
+      <a href={'#/admin' + r} className={'nav-item' + (on ? ' on' : '')} aria-current={on ? 'page' : undefined}
+        onClick={(e) => { e.preventDefault(); go(r); }}>
+        {icon}<span>{label}</span>{extra}
+      </a>
+    );
+  };
+
   return (
-    <div className="admin">
-      <header className="admin-top">
-        <a href="#/admin" className="admin-home" aria-label="Surveys">
-          <img className="logo full" src={`${import.meta.env.BASE_URL}brand/yellow-wordmark.svg`} alt="yellow." height={24} />
-          <img className="logo reversed" src={`${import.meta.env.BASE_URL}brand/yellow-wordmark-reversed.svg`} alt="" aria-hidden="true" height={24} />
-          <span>Surveys</span>
+    <div className="admin shell">
+      <aside className="sidebar">
+        <a href="#/admin" className="sidebar-logo" onClick={(e) => { e.preventDefault(); go(''); }} aria-label="yellow. surveys, home">
+          <img src={`${BASE}brand/yellow-wordmark-reversed.svg`} alt="yellow." height={26} />
         </a>
-        <span className="spacer" />
-        {meta.sheetUrl && <a href={meta.sheetUrl} target="_blank" rel="noopener">Open Sheet</a>}
-        <button type="button" className="linkbtn" onClick={signOut}>Sign out</button>
-      </header>
-      {body}
+        <nav className="sidebar-nav" aria-label="Main">
+          <div className="nav-group">Surveys</div>
+          {nav('', 'All surveys', <ListIcon />)}
+          {m && <>
+            <div className="nav-group" title={current?.title || m[1]}>{current?.title || m[1]}</div>
+            {nav(`/s/${m[1]}/edit`, 'Questions & settings', <EditIcon />)}
+            {nav(`/s/${m[1]}/recipients`, 'Recipients', <PeopleIcon />,
+              current && <CountBadge onDark n={Math.max(0, current.recipients - current.responses)} label={`${Math.max(0, current.recipients - current.responses)} still to answer`} />)}
+            {nav(`/s/${m[1]}/responses`, 'Responses', <InboxIcon />, current && <span className="nav-num">{current.responses}</span>)}
+          </>}
+        </nav>
+        <div className="sidebar-foot">
+          {meta.sheetUrl && <a className="nav-item" href={meta.sheetUrl} target="_blank" rel="noopener"><SheetIcon /><span>Open the Sheet</span></a>}
+          <button type="button" className="nav-item" onClick={signOut}><SignOutIcon /><span>Sign out</span></button>
+        </div>
+      </aside>
+      <div className="shell-main">
+        <header className="topbar">
+          <span className="topbar-title">{pageName}</span>
+          <span className="spacer" />
+          <ThemeToggle />
+        </header>
+        {body}
+      </div>
+      {pending !== null && (
+        <Dialog title="Discard unsaved changes?" onClose={() => setPending(null)} actions={<>
+          <button type="button" className="btn outline" onClick={() => setPending(null)}>Keep editing</button>
+          <button type="button" className="btn danger" onClick={() => { const to = pending; guard.current = null; setPending(null); lastRoute.current = to; location.hash = '#/admin' + to; }}>Discard</button>
+        </>}><p className="hint">Your edits on this page haven't been saved.</p></Dialog>
+      )}
     </div>
+  );
+}
+
+function ThemeToggle() {
+  const [theme, setTheme] = useState(resolved(getPref()));
+  const next = theme === 'dark' ? 'light' : 'dark';
+  return (
+    <button type="button" className="icon-btn ghost" aria-label={`Switch to ${next} theme`} title={`Switch to ${next} theme`}
+      onClick={() => { setPref(next); setTheme(next); }}>{theme === 'dark' ? <SunIcon /> : <MoonIcon />}</button>
   );
 }
 
@@ -97,6 +177,8 @@ function KeyGate({ onKey, checking }: { onKey: (key: string, remember: boolean) 
   return (
     <div className="admin gate">
       <form className="card" onSubmit={(e) => { e.preventDefault(); setTried(true); onKey(val.trim(), remember); }}>
+        <img className="logo full gate-logo" src={`${BASE}brand/yellow-wordmark.svg`} alt="yellow." />
+        <img className="logo reversed gate-logo" src={`${BASE}brand/yellow-wordmark-reversed.svg`} alt="" aria-hidden="true" />
         <h1>Survey admin</h1>
         {checking ? <p className="hint">Checking your key…</p> : <>
           <p className="hint">Enter the admin key. In the Sheet: Survey tool &gt; Show admin key.</p>
@@ -112,8 +194,10 @@ function KeyGate({ onKey, checking }: { onKey: (key: string, remember: boolean) 
 }
 
 const STATUS_LABEL: Record<Survey['status'], string> = { draft: 'Draft', open: 'Open', closed: 'Closed' };
+const STATUS_HINT: Record<Survey['status'], string> = { draft: "Links don't open yet", open: 'Taking answers', closed: 'Links show the closed message' };
+/** Open is the only live state, so it's the only one with color. Draft and Closed are quiet. */
 export function StatusPill({ status }: { status: Survey['status'] }) {
-  return <span className={'pill ' + status}>{STATUS_LABEL[status] || status}</span>;
+  return <Chip tone={status === 'open' ? 'success' : 'quiet'} title={STATUS_HINT[status]}>{STATUS_LABEL[status] || status}</Chip>;
 }
 
 function SurveyList({ ctx, initial, onUsed }: { ctx: AdminCtx; initial: SurveySummary[] | null; onUsed: () => void }) {
@@ -123,8 +207,8 @@ function SurveyList({ ctx, initial, onUsed }: { ctx: AdminCtx; initial: SurveySu
 
   useEffect(() => {
     // Right after sign-in the list is already loaded; otherwise fetch a fresh one.
-    if (initial) { onUsed(); return; }
-    ctx.call<{ surveys: SurveySummary[] }>('list').then((r) => setSurveys(r.surveys)).catch((e) => setError(e.message));
+    if (initial) { ctx.setList(initial); onUsed(); return; }
+    ctx.call<{ surveys: SurveySummary[] }>('list').then((r) => { setSurveys(r.surveys); ctx.setList(r.surveys); }).catch((e) => setError(e.message));
   }, [ctx.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
@@ -132,21 +216,28 @@ function SurveyList({ ctx, initial, onUsed }: { ctx: AdminCtx; initial: SurveySu
       <div className="admin-head">
         <h1>Surveys</h1>
         <span className="spacer" />
-        <button className="btn" type="button" onClick={() => setCreating(true)}>New survey</button>
+        <button className="btn" type="button" onClick={() => setCreating(true)}><PlusIcon />New survey</button>
       </div>
       {error && <div className="notice error">{error}</div>}
       {!surveys && !error && <div className="skel card" />}
-      {surveys && surveys.length === 0 && <p className="hint">No surveys yet. Make your first one.</p>}
+      {surveys && surveys.length > 0 && <Kpis surveys={surveys} />}
+      {surveys && surveys.length === 0 && <div className="empty-state"><strong>No surveys yet</strong><span>Make your first one with New survey.</span></div>}
       {surveys && surveys.length > 0 && (
         <div className="survey-list">
           {surveys.map((s) => (
             <div className="card survey-row" key={s.id}>
               <div className="survey-row-main">
                 <a className="survey-title" href={`#/admin/s/${s.id}/edit`}>{s.title || s.id}</a>
-                <div className="hint">
-                  <StatusPill status={s.status} /> {s.recipients} {s.recipients === 1 ? 'recipient' : 'recipients'} · {s.responses} {s.responses === 1 ? 'response' : 'responses'}
-                  {s.recipients > 0 && <span className="rate"> ({Math.round((s.responses / s.recipients) * 100)}%)</span>}
+                <div className="survey-meta">
+                  <StatusPill status={s.status} />
+                  <span>{s.recipients} {s.recipients === 1 ? 'recipient' : 'recipients'} · {s.responses} {s.responses === 1 ? 'response' : 'responses'}</span>
                 </div>
+                {s.recipients > 0 && (
+                  <div className="rate-bar" title={`${Math.round((s.responses / s.recipients) * 100)}% answered`}>
+                    <span style={{ width: `${Math.min(100, Math.round((s.responses / s.recipients) * 100))}%` }} />
+                    <em>{Math.round((s.responses / s.recipients) * 100)}% answered</em>
+                  </div>
+                )}
               </div>
               <nav className="survey-row-links">
                 <a href={`#/admin/s/${s.id}/edit`}>Edit</a>
@@ -159,6 +250,20 @@ function SurveyList({ ctx, initial, onUsed }: { ctx: AdminCtx; initial: SurveySu
       )}
       {creating && surveys && <NewSurvey ctx={ctx} existing={surveys} onClose={() => setCreating(false)} />}
     </main>
+  );
+}
+
+/** Summary tiles: monochrome unless a number needs attention. */
+function Kpis({ surveys }: { surveys: SurveySummary[] }) {
+  const open = surveys.filter((s) => s.status === 'open');
+  const responses = surveys.reduce((n, s) => n + s.responses, 0);
+  const waiting = open.reduce((n, s) => n + Math.max(0, s.recipients - s.responses), 0);
+  return (
+    <div className="kpis">
+      <div className="kpi"><span className="kpi-label">Open surveys</span><span className="kpi-num">{open.length}</span><span className="kpi-sub">of {surveys.length}</span></div>
+      <div className="kpi"><span className="kpi-label">Responses</span><span className="kpi-num">{responses.toLocaleString()}</span><span className="kpi-sub">across all surveys</span></div>
+      <div className="kpi"><span className="kpi-label">Still to answer</span><span className="kpi-num">{waiting.toLocaleString()}</span><span className="kpi-sub">in open surveys</span></div>
+    </div>
   );
 }
 
@@ -220,7 +325,7 @@ function NewSurvey({ ctx, existing, onClose }: { ctx: AdminCtx; existing: Survey
         )}
         <div className="actions">
           <button className="btn" type="submit" disabled={!finalTitle || busy || (pasting && !pasted.trim())}>{busy ? 'Creating…' : 'Create'}</button>
-          <button className="btn secondary" type="button" onClick={onClose}>Cancel</button>
+          <button className="btn outline" type="button" onClick={onClose}>Cancel</button>
         </div>
       </form>
     </div>

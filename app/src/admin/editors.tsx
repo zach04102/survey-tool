@@ -3,6 +3,7 @@ import type { Cond, CondOp, Field, FieldType, Option, Rule, Section, Survey, Var
 import { inputFields, isInput } from '../survey/core.js';
 import { ICONS } from '../survey/icons';
 import { fieldId, newField } from './templates';
+import { ChevronIcon, PlusIcon, RowMenu, useConfirm } from '../components/ui';
 
 export const TYPE_LABELS: Record<FieldType, string> = {
   text: 'Short text', email: 'Email', tel: 'Phone', date: 'Date', textarea: 'Paragraph',
@@ -46,8 +47,8 @@ export function Check({ label, checked, onChange }: { label: string; checked: bo
 function IconButton({ label, onClick, disabled, danger, children }: { label: string; onClick: () => void; disabled?: boolean; danger?: boolean; children: React.ReactNode }) {
   return <button type="button" className={'icon-btn' + (danger ? ' danger' : '')} title={label} aria-label={label} onClick={onClick} disabled={disabled}>{children}</button>;
 }
-export const Up = (p: { onClick: () => void; disabled?: boolean }) => <IconButton label="Move up" {...p}>↑</IconButton>;
-export const Down = (p: { onClick: () => void; disabled?: boolean }) => <IconButton label="Move down" {...p}>↓</IconButton>;
+export const Up = (p: { onClick: () => void; disabled?: boolean }) => <IconButton label="Move up" {...p}><ChevronIcon dir="up" /></IconButton>;
+export const Down = (p: { onClick: () => void; disabled?: boolean }) => <IconButton label="Move down" {...p}><ChevronIcon dir="down" /></IconButton>;
 export const Remove = (p: { onClick: () => void; label?: string }) => <IconButton label={p.label || 'Delete'} danger onClick={p.onClick}>✕</IconButton>;
 
 /* ---------- Show-if rules ---------- */
@@ -259,6 +260,7 @@ export function SectionEditor({ survey, section, onChange, onMove, onRemove, fir
 }) {
   const [showSettings, setShowSettings] = useState(false);
   const [adding, setAdding] = useState(false);
+  const confirmDel = useConfirm();
   const taken = new Set(survey.sections.flatMap((s) => s.fields.map((f) => f.id)));
   const setFields = (fields: Field[]) => onChange({ ...section, fields });
 
@@ -268,7 +270,7 @@ export function SectionEditor({ survey, section, onChange, onMove, onRemove, fir
         <input className="sec-title" value={section.title} onChange={(e) => onChange({ ...section, title: e.target.value })} aria-label="Section title" placeholder="Section title" />
         <Up onClick={() => onMove(-1)} disabled={first} />
         <Down onClick={() => onMove(1)} disabled={last} />
-        <Remove onClick={onRemove} label="Delete section" />
+        <RowMenu label="Section actions" items={[{ label: 'Delete section', danger: true, onClick: onRemove }]} />
       </div>
       <button type="button" className="linkbtn small" onClick={() => setShowSettings(!showSettings)}>{showSettings ? 'Hide' : 'Section'} settings</button>
       {showSettings && (
@@ -294,12 +296,17 @@ export function SectionEditor({ survey, section, onChange, onMove, onRemove, fir
                 <span onClick={(e) => e.stopPropagation()} className="field-item-tools">
                   <Up onClick={() => setFields(move(section.fields, i, -1))} disabled={i === 0} />
                   <Down onClick={() => setFields(move(section.fields, i, 1))} disabled={i === section.fields.length - 1} />
-                  <IconButton label="Duplicate" onClick={() => {
-                    const copy = { ...JSON.parse(JSON.stringify(f)), id: isInput(f) ? fieldId(f.label + ' copy', taken) : f.id + '_' + Date.now().toString(36).slice(-3), short: f.short ? f.short + ' (copy)' : undefined };
-                    setFields([...section.fields.slice(0, i + 1), copy, ...section.fields.slice(i + 1)]);
-                    setOpenField(copy.id);
-                  }}>⧉</IconButton>
-                  <Remove onClick={() => { if (!locked.has(f.id) || confirm('This question has saved answers. Delete it anyway? Its Sheet column stays.')) setFields(section.fields.filter((x) => x !== f)); }} />
+                  <RowMenu label="Question actions" items={[
+                    { label: 'Duplicate', onClick: () => {
+                      const copy = { ...JSON.parse(JSON.stringify(f)), id: isInput(f) ? fieldId(f.label + ' copy', taken) : f.id + '_' + Date.now().toString(36).slice(-3), short: f.short ? f.short + ' (copy)' : undefined };
+                      setFields([...section.fields.slice(0, i + 1), copy, ...section.fields.slice(i + 1)]);
+                      setOpenField(copy.id);
+                    } },
+                    { label: 'Delete question', danger: true, onClick: async () => {
+                      if (locked.has(f.id) && !(await confirmDel.ask('Delete this question?', 'It already has saved answers. They stay in the Sheet, in its column.', 'Delete question'))) return;
+                      setFields(section.fields.filter((x) => x !== f));
+                    } },
+                  ]} />
                 </span>
               </div>
               {open && <FieldEditor survey={survey} field={f} takenIds={taken} locked={locked.has(f.id)}
@@ -312,13 +319,14 @@ export function SectionEditor({ survey, section, onChange, onMove, onRemove, fir
       {adding ? (
         <div className="add-types">
           {(Object.keys(TYPE_LABELS) as FieldType[]).map((t) => (
-            <button type="button" key={t} className="btn secondary small" onClick={() => {
+            <button type="button" key={t} className="btn outline small" onClick={() => {
               const nf = newField(t, taken); setFields([...section.fields, nf]); setOpenField(nf.id); setAdding(false);
             }}>{TYPE_LABELS[t]}</button>
           ))}
           <button type="button" className="linkbtn small" onClick={() => setAdding(false)}>Cancel</button>
         </div>
-      ) : <button type="button" className="btn secondary small" onClick={() => setAdding(true)}>+ Add question</button>}
+      ) : <button type="button" className="btn soft small" onClick={() => setAdding(true)}><PlusIcon />Add question</button>}
+      {confirmDel.node}
     </div>
   );
 }

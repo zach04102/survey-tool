@@ -8,6 +8,7 @@ import type { AdminCtx } from './AdminApp';
 import { StatusPill } from './AdminApp';
 import { Check, SectionEditor, TextIn, VariantsEditor, RuleEditor } from './editors';
 import { newSection } from './templates';
+import { Chip, DatePicker, PlusIcon, SectionLabel, Segmented, toast, useConfirm } from '../components/ui';
 
 type Tab = 'questions' | 'page' | 'done' | 'emails';
 const SAMPLE: Recipient = { organization: 'Sample District', name: 'Alex Sample', email: 'alex@example.org' };
@@ -28,17 +29,21 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const [previewDone, setPreviewDone] = useState<Answers | null>(null);
   const [previewKey, setPreviewKey] = useState(0);
   const [showPreview, setShowPreview] = useState(true);
+  const confirmDel = useConfirm();
 
   useEffect(() => {
     Promise.all([ctx.call<{ survey: Survey }>('get', { id }), ctx.call<{ surveys: SurveySummary[] }>('list')])
       .then(([g, l]) => {
         const s = { ...g.survey, emails: g.survey.emails || DEFAULT_EMAILS };
-        setSaved(s); setSurvey(s); setSummary(l.surveys.find((x) => x.id === id) || null);
+        setSaved(s); setSurvey(s); setSummary(l.surveys.find((x) => x.id === id) || null); ctx.setList(l.surveys);
       })
       .catch((e) => setMessage({ kind: 'error', text: e.message }));
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const dirty = useMemo(() => !!survey && !!saved && JSON.stringify(survey) !== JSON.stringify(saved), [survey, saved]);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+  useEffect(() => { ctx.setGuard(() => dirtyRef.current); return () => ctx.setGuard(null); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', warn);
@@ -59,8 +64,8 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
     try {
       const r = await ctx.call<{ survey: Survey }>('save', { survey });
       setSaved(r.survey); setSurvey(r.survey);
-      setMessage({ kind: 'ok', text: 'Saved.' });
-    } catch (e) { setMessage({ kind: 'error', text: (e as Error).message }); }
+      toast('Survey saved.');
+    } catch (e) { setMessage({ kind: 'error', text: (e as Error).message }); toast("Couldn't save. Your edits are still here.", 'error'); }
     setSaving(false);
   };
 
@@ -72,11 +77,8 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
         <div className="editor-title">
           <input value={survey.title} onChange={(e) => set({ title: e.target.value })} aria-label="Survey title" />
           <StatusPill status={saved?.status || 'draft'} />
+          {dirty && <Chip tone="warning">Unsaved changes</Chip>}
         </div>
-        <nav className="editor-links">
-          <a href={`#/admin/s/${id}/recipients`}>Recipients{summary ? ` (${summary.recipients})` : ''}</a>
-          <a href={`#/admin/s/${id}/responses`}>Responses{summary ? ` (${summary.responses})` : ''}</a>
-        </nav>
         <span className="spacer" />
         <label className="status-select">Status
           <select value={survey.status} onChange={(e) => set({ status: e.target.value as Survey['status'] })}>
@@ -85,17 +87,17 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
             <option value="closed">Closed</option>
           </select>
         </label>
-        <button type="button" className="btn secondary small preview-toggle" onClick={() => setShowPreview(!showPreview)}>{showPreview ? 'Hide' : 'Show'} preview</button>
+        <button type="button" className="btn outline small preview-toggle" onClick={() => setShowPreview(!showPreview)}>{showPreview ? 'Hide' : 'Show'} preview</button>
         <button type="button" className="btn" onClick={save} disabled={!dirty || saving}>{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</button>
       </div>
-      {message && <div className={'notice ' + (message.kind === 'error' ? 'error' : 'info') + ' editor-msg'} role="status">{message.text}</div>}
+      {message && <div className="notice error editor-msg" role="alert">{message.text}</div>}
 
       <div className="editor-cols">
         <div className="editor-left">
-          <div className="tabs" role="tablist">
-            {([['questions', 'Questions'], ['page', 'Page'], ['done', 'Finish screen'], ['emails', 'Emails']] as Array<[Tab, string]>).map(([t, l]) => (
-              <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => { setTab(t); setPreviewDone(t === 'done' ? (previewDone || {}) : null); }}>{l}</button>
-            ))}
+          <div className="tabs">
+            <Segmented<Tab> label="Edit" value={tab}
+              items={[{ value: 'questions', label: 'Questions' }, { value: 'page', label: 'Page' }, { value: 'done', label: 'Finish screen' }, { value: 'emails', label: 'Emails' }]}
+              onChange={(t) => { setTab(t); setPreviewDone(t === 'done' ? (previewDone || {}) : null); }} />
           </div>
 
           {tab === 'questions' && (
@@ -105,13 +107,17 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                   locked={locked} openField={openField} setOpenField={setOpenField}
                   onChange={(ns) => set({ sections: survey.sections.map((x) => (x === s ? ns : x)) })}
                   onMove={(d) => { const arr = survey.sections.slice(); const j = i + d; if (j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; set({ sections: arr }); }}
-                  onRemove={() => {
-                    if (s.fields.some((f) => locked.has(f.id)) && !confirm('This section has questions with saved answers. Delete it anyway? Their Sheet columns stay.')) return;
-                    if (s.fields.length && !confirm(`Delete "${s.title || 'this section'}" and its ${s.fields.length} question(s)?`)) return;
+                  onRemove={async () => {
+                    if (s.fields.length) {
+                      const answered = s.fields.some((f) => locked.has(f.id));
+                      const ok = await confirmDel.ask(`Delete "${s.title || 'this section'}"?`,
+                        `Its ${s.fields.length} ${s.fields.length === 1 ? 'question goes' : 'questions go'} too.${answered ? ' Some already have answers; their Sheet columns stay.' : ''} Nothing changes for respondents until you save.`, 'Delete section');
+                      if (!ok) return;
+                    }
                     set({ sections: survey.sections.filter((x) => x !== s) });
                   }} />
               ))}
-              <button type="button" className="btn secondary" onClick={() => set({ sections: [...survey.sections, newSection()] })}>+ Add section</button>
+              <button type="button" className="btn soft" onClick={() => set({ sections: [...survey.sections, newSection()] })}><PlusIcon />Add section</button>
             </div>
           )}
 
@@ -123,14 +129,14 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                 hint="Use **bold**, {organization}, {name}, {deadline}, or {questionId} for an answer." />
               <TextIn label="What recipients' organizations are called" value={survey.orgLabel} onChange={(v) => set({ orgLabel: v })}
                 hint="Like District. Used for the Sheet column and the summary." />
-              <label className="ed-field"><span className="ed-label">Deadline</span>
-                <input type="date" value={survey.deadline} onChange={(e) => set({ deadline: e.target.value })} />
-                <span className="ed-hint">Optional. Shown as {'{deadline}'} in text.</span></label>
+              <div className="ed-field"><label className="ed-label" htmlFor="ed-deadline">Deadline</label>
+                <DatePicker id="ed-deadline" value={survey.deadline} onChange={(v) => set({ deadline: v })} placeholder="No deadline" />
+                <span className="ed-hint">Optional. Shown as {'{deadline}'} in text.</span></div>
               <Check label="Show a countdown to the deadline" checked={survey.countdown} onChange={(v) => set({ countdown: v })} />
               {survey.countdown && <TextIn label="Countdown wording" value={survey.countdownText} onChange={(v) => set({ countdownText: v })} hint='Shown as "107 days left to choose".' />}
               <TextIn label="Submit button" value={survey.submitLabel} onChange={(v) => set({ submitLabel: v })} />
               <TextIn label="Note when someone has already answered" value={survey.resubmitNotice} onChange={(v) => set({ resubmitNotice: v })} />
-              <h3>Messages</h3>
+              <SectionLabel>Messages</SectionLabel>
               <TextIn label="Closed: heading" value={survey.messages.closed.heading} onChange={(v) => set({ messages: { ...survey.messages, closed: { ...survey.messages.closed, heading: v } } })} />
               <TextIn label="Closed: text" value={survey.messages.closed.text} onChange={(v) => set({ messages: { ...survey.messages, closed: { ...survey.messages.closed, text: v } } })} />
               <TextIn label="Bad link: heading" value={survey.messages.invalid.heading} onChange={(v) => set({ messages: { ...survey.messages, invalid: { ...survey.messages.invalid, heading: v } } })} />
@@ -200,16 +206,18 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
         {showPreview && (
           <aside className="editor-preview" aria-label="Preview">
             <div className="preview-bar">
-              <span>Preview</span>
+              <SectionLabel>Preview</SectionLabel>
               <span className="spacer" />
-              <button type="button" className={'linkbtn small' + (!previewDone ? ' on' : '')} onClick={() => setPreviewDone(null)}>Form</button>
-              <button type="button" className={'linkbtn small' + (previewDone ? ' on' : '')} onClick={() => setPreviewDone(previewDone || {})}>Finish screen</button>
-              <button type="button" className="linkbtn small" onClick={() => { setPreviewDone(null); setPreviewKey((k) => k + 1); }}>Reset</button>
+              <Segmented<'form' | 'done'> label="Preview" value={previewDone ? 'done' : 'form'}
+                items={[{ value: 'form', label: 'Form' }, { value: 'done', label: 'Finish screen' }]}
+                onChange={(v) => setPreviewDone(v === 'done' ? (previewDone || {}) : null)} />
+              <button type="button" className="btn ghost small" onClick={() => { setPreviewDone(null); setPreviewKey((k) => k + 1); }}>Reset</button>
             </div>
             <Preview key={previewKey} survey={survey} done={previewDone} onDone={(a) => { setPreviewDone(a); confetti(); }} />
           </aside>
         )}
       </div>
+      {confirmDel.node}
     </main>
   );
 }

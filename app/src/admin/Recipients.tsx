@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RecipientRow, SurveySummary } from '../api';
 import type { Survey } from '../survey/types';
 import type { AdminCtx } from './AdminApp';
 import { StatusPill } from './AdminApp';
-import { Remove } from './editors';
+import { CopyButton, copyText, Pagination, PlusIcon, RowMenu, ShowingLine, toast, useConfirm, Chip } from '../components/ui';
+
+const PER_PAGE = 25;
 
 type Row = Pick<RecipientRow, 'token' | 'organization' | 'name' | 'email'> & Partial<RecipientRow> & { key: string };
 let n = 0;
@@ -34,6 +36,9 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const [message, setMessage] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null);
   const [copied, setCopied] = useState('');
   const [filter, setFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const confirmDel = useConfirm();
+  const dirtyRef = useRef(false);
 
   const load = (r: RecipientRow[]) => {
     const rs = r.map((x) => ({ ...x, key: x.token }));
@@ -41,13 +46,20 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   };
   useEffect(() => {
     Promise.all([ctx.call<{ rows: RecipientRow[] }>('recipients', { id }), ctx.call<{ survey: Survey }>('get', { id }), ctx.call<{ surveys: SurveySummary[] }>('list')])
-      .then(([r, g, l]) => { load(r.rows); setSurvey(g.survey); setInfo(l.surveys.find((s) => s.id === id) || null); })
+      .then(([r, g, l]) => { load(r.rows); setSurvey(g.survey); setInfo(l.surveys.find((s) => s.id === id) || null); ctx.setList(l.surveys); })
       .catch((e) => setMessage({ kind: 'error', text: e.message }));
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const strip = (r: Row) => ({ token: r.token, organization: r.organization, name: r.name, email: r.email });
   const dirty = useMemo(() => rows !== null && JSON.stringify(rows.map(strip).filter((r) => r.token || r.organization || r.name || r.email)) !== savedJson, [rows, savedJson]);
   const orgLabel = survey?.orgLabel || 'Organization';
+  dirtyRef.current = dirty;
+  useEffect(() => { ctx.setGuard(() => dirtyRef.current); return () => ctx.setGuard(null); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
 
   if (!rows) return <main className="admin-main">{message ? <div className="notice error">{message.text}</div> : <div className="skel card" />}</main>;
 
@@ -59,32 +71,40 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
     try {
       const r = await ctx.call<{ rows: RecipientRow[] }>('saveRecipients', { id, rows: rows.map(strip) });
       load(r.rows);
-      setMessage({ kind: 'ok', text: `Saved. ${r.rows.length} ${r.rows.length === 1 ? 'person has a link' : 'people have links'}.` });
-    } catch (e) { setMessage({ kind: 'error', text: (e as Error).message }); }
+      setMessage(null);
+      toast(`Saved. ${r.rows.length} ${r.rows.length === 1 ? 'person has a link' : 'people have links'}.`);
+      ctx.call<{ surveys: SurveySummary[] }>('list').then((l) => { setInfo(l.surveys.find((s) => s.id === id) || null); ctx.setList(l.surveys); }).catch(() => { /* sidebar count refreshes later */ });
+    } catch (e) { setMessage({ kind: 'error', text: (e as Error).message }); toast("Couldn't save. Your rows are still here.", 'error'); }
     setBusy(false);
   };
   const copy = async (text: string, what: string) => {
-    try { await navigator.clipboard.writeText(text); setCopied(what); setTimeout(() => setCopied(''), 1500); }
-    catch { setMessage({ kind: 'error', text: 'Your browser blocked copying. Select the link and copy it instead.' }); }
+    if (await copyText(text)) { setCopied(what); setTimeout(() => setCopied(''), 1500); toast(what === 'all' ? 'All links copied. Paste them into a spreadsheet.' : 'Link copied.'); }
+  };
+  const remove = async (r: Row) => {
+    if (r.status === 'Submitted' && !(await confirmDel.ask(`Remove ${r.organization || r.name}?`, 'They already answered. Their link stops working when you save; their answers stay in the Sheet.', 'Remove'))) return;
+    setRows(rows.filter((x) => x.key !== r.key));
   };
   const allLinks = () => [[orgLabel, 'Name', 'Email', 'Link'].join('\t'), ...rows.filter((r) => r.link).map((r) => [r.organization, r.name, r.email, r.link].join('\t'))].join('\n');
   const q = filter.trim().toLowerCase();
   const shown = q ? rows.filter((r) => [r.organization, r.name, r.email].some((x) => x.toLowerCase().includes(q))) : rows;
   const submitted = rows.filter((r) => r.status === 'Submitted').length;
+  const pages = Math.max(1, Math.ceil(shown.length / PER_PAGE));
+  const cur = Math.min(page, pages);
+  const slice = shown.slice((cur - 1) * PER_PAGE, cur * PER_PAGE);
 
   return (
     <main className="admin-main wide">
       <div className="admin-head">
         <div>
-          <a className="crumb" href={`#/admin/s/${id}/edit`}>{survey?.title || id}</a>
           <h1>Recipients</h1>
-          <p className="hint">{info && <StatusPill status={info.status} />} {rows.filter((r) => r.token).length} with links · {submitted} answered
-            {survey?.status === 'draft' && <> · Links won't open until the survey is set to Open.</>}</p>
+          <p className="hint head-meta">{info && <StatusPill status={info.status} />}<span>{survey?.title || id} · {rows.filter((r) => r.token).length} with links · {submitted} answered</span></p>
+          {dirty && <Chip tone="warning">Unsaved changes</Chip>}
         </div>
         <span className="spacer" />
-        <button className="btn secondary" type="button" onClick={() => copy(allLinks(), 'all')} disabled={!rows.some((r) => r.link) || dirty}>{copied === 'all' ? 'Copied' : 'Copy all links'}</button>
+        <button className="btn outline" type="button" onClick={() => copy(allLinks(), 'all')} disabled={!rows.some((r) => r.link) || dirty}>{copied === 'all' ? 'Copied' : 'Copy all links'}</button>
         <button className="btn" type="button" onClick={save} disabled={!dirty || busy}>{busy ? 'Saving…' : dirty ? 'Save and make links' : 'Saved'}</button>
       </div>
+      {survey?.status === 'draft' && <div className="notice info">Links won't open until the survey is set to Open in Questions &amp; settings.</div>}
       {message && <div className={'notice ' + (message.kind === 'error' ? 'error' : 'info')} role="status">{message.text}</div>}
 
       <details className="card paste">
@@ -92,40 +112,49 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
         <p className="hint">Copy rows with {orgLabel}, Name and Email columns from a spreadsheet and paste them here. Everyone is added to the list below; nothing is saved until you click Save.</p>
         <textarea rows={5} value={paste} onChange={(e) => setPaste(e.target.value)} placeholder={`${orgLabel}\tName\tEmail`} />
         <div className="actions">
-          <button className="btn secondary small" type="button" disabled={!paste.trim()} onClick={() => {
+          <button className="btn soft small" type="button" disabled={!paste.trim()} onClick={() => {
             const add = parsePaste(paste);
             const have = new Set(rows.map((r) => r.email.toLowerCase()).filter(Boolean));
             const fresh = add.filter((r) => !r.email || !have.has(r.email.toLowerCase()));
             setRows([...rows.filter((r) => r.token || r.organization || r.name || r.email), ...fresh]);
             setPaste('');
-            setMessage({ kind: 'ok', text: `Added ${fresh.length} ${fresh.length === 1 ? 'row' : 'rows'}${add.length > fresh.length ? ` (skipped ${add.length - fresh.length} already on the list)` : ''}. Click Save to make their links.` });
+            toast(`Added ${fresh.length} ${fresh.length === 1 ? 'row' : 'rows'}${add.length > fresh.length ? ` (skipped ${add.length - fresh.length} already on the list)` : ''}. Save to make their links.`, 'info');
           }}>Add these rows</button>
         </div>
       </details>
 
-      {rows.length > 8 && <input className="filter" placeholder="Filter by name, email or organization" value={filter} onChange={(e) => setFilter(e.target.value)} />}
+      <ShowingLine from={shown.length ? (cur - 1) * PER_PAGE + 1 : 0} to={(cur - 1) * PER_PAGE + slice.length} total={shown.length} noun={['person', 'people']}>
+        <span className="spacer" />
+        {rows.length > 8 && <input className="filter" type="search" placeholder="Filter by name, email or organization" aria-label="Filter" value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }} />}
+      </ShowingLine>
 
       <div className="table-wrap">
         <table className="grid">
-          <thead><tr><th>{orgLabel}</th><th>Name</th><th>Email</th><th>Status</th><th>Link</th><th /></tr></thead>
+          <thead><tr><th>{orgLabel}</th><th>Name</th><th>Email</th><th>Status</th><th>Link</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>
-            {shown.map((r) => (
+            {slice.map((r) => (
               <tr key={r.key}>
                 <td><input value={r.organization} onChange={(e) => upd(r.key, { organization: e.target.value })} aria-label={orgLabel} /></td>
                 <td><input value={r.name} onChange={(e) => upd(r.key, { name: e.target.value })} aria-label="Name" /></td>
                 <td><input value={r.email} onChange={(e) => upd(r.key, { email: e.target.value })} aria-label="Email" className={r.email && !EMAIL_RE.test(r.email) ? 'bad' : ''} /></td>
-                <td>{r.status === 'Submitted' ? <span className="pill open">Answered</span> : r.token ? <span className="pill">Waiting</span> : <span className="hint">New</span>}</td>
-                <td>{r.link ? <button type="button" className="linkbtn small" onClick={() => copy(r.link!, r.key)}>{copied === r.key ? 'Copied' : 'Copy link'}</button> : <span className="hint">After saving</span>}</td>
-                <td><Remove onClick={() => {
-                  if (r.status === 'Submitted' && !confirm(`${r.organization || r.name} already answered. Remove them? Their link stops working; their answers stay in the Sheet.`)) return;
-                  setRows(rows.filter((x) => x.key !== r.key));
-                }} label="Remove" /></td>
+                <td>{r.status === 'Submitted' ? <Chip tone="success">Answered</Chip> : r.token ? <Chip>Waiting</Chip> : <Chip tone="info">New</Chip>}</td>
+                <td>{r.link ? <CopyButton value={r.link} text="Copy link" what={`link for ${r.organization || r.name}`} /> : <span className="hint cell-hint">After saving</span>}</td>
+                <td className="cell-menu"><RowMenu label={`Actions for ${r.organization || r.name || 'this row'}`} items={[
+                  ...(r.link ? [{ label: 'Open their link', onClick: () => window.open(r.link, '_blank', 'noopener') }] : []),
+                  { label: 'Remove', danger: true, onClick: () => remove(r) },
+                ]} /></td>
               </tr>
             ))}
           </tbody>
         </table>
+        {shown.length === 0 && <div className="empty-state inset">{rows.length ? <><strong>No matches</strong><span>Nobody matches "{filter}".</span></> : <><strong>No recipients yet</strong><span>Paste rows from a spreadsheet, or add people one at a time.</span></>}</div>}
       </div>
-      <button className="btn secondary small" type="button" onClick={() => setRows([...rows, blank()])}>+ Add person</button>
+      <div className="table-foot">
+        <button className="btn soft small" type="button" onClick={() => { setRows([...rows, blank()]); setFilter(''); setPage(Math.ceil((rows.length + 1) / PER_PAGE)); }}><PlusIcon />Add person</button>
+        <span className="spacer" />
+        <Pagination page={cur} pages={pages} onPage={setPage} />
+      </div>
+      {confirmDel.node}
     </main>
   );
 }
