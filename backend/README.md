@@ -10,4 +10,6 @@
 2. Save, pick `setupSurveyTool` in the function menu, Run. It adds the **Surveys** tab, moves the yellow. sign-up in as the first survey (reusing the Districts and Responses tabs and every token), and creates the admin key. The key is printed in the Execution log. Later, reopen the Sheet and use **Survey tool > Show admin key**.
 3. Deploy > Manage deployments > pencil > Version: New version > Deploy.
 
+**Automatic deploys.** `.github/workflows/apps-script.yml` pushes `Code.gs`, `SourceExport.gs` and `appsscript.json` into the Apps Script project and updates the live deployment on every push to main that touches the backend. It needs the `CLASP_TOKEN` secret and the `APPS_SCRIPT_ID` and `APPS_SCRIPT_DEPLOYMENT_ID` repo variables; until they're set it does nothing. When new code needs a setup function run or new permissions approved, run the workflow by hand with "Update the live web app" unticked, run the function in the editor, then run it again ticked.
+
 `test/` runs this code against an in-memory spreadsheet: `node --test backend/test/backend.test.mjs`.

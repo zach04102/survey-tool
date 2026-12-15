@@ -1,0 +1,85 @@
+# Pushes the backend (backend/Code.gs, SourceExport.gs, appsscript.json) into the Sheet's Apps Script
+# project and moves the live web app deployment to the new version, so the /exec URL never changes.
+#
+# Needs (repo Settings > Secrets and variables > Actions):
+#   secret   CLASP_TOKEN                 contents of ~/.clasprc.json from `npx @google/clasp login`
+#   variable APPS_SCRIPT_ID              Apps Script > Project Settings > Script ID
+#   variable APPS_SCRIPT_DEPLOYMENT_ID   the web app deployment (Deploy > Manage deployments), not @HEAD
+# Until both variables are set this workflow does nothing.
+#
+# Runs on every push to main that touches the backend, or by hand from the Actions tab. Run by hand
+# with "Update the live web app" unticked to push code without changing what visitors get (use this
+# when the new code needs a setup function run or new permissions approved in the editor first).
+name: Deploy Apps Script backend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - backend/**
+      - app/src/survey/core.js
+      - app/src/surveys/**
+      - scripts/build-gs.mjs
+      - .github/workflows/apps-script.yml
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Update the live web app (unticked = push code only)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-script
+  cancel-in-progress: false
+
+jobs:
+  push:
+    if: ${{ vars.APPS_SCRIPT_ID != '' && vars.APPS_SCRIPT_DEPLOYMENT_ID != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check Code.gs matches its sources, and the tests pass
+        run: |
+          node scripts/build-gs.mjs
+          git diff --exit-code backend/Code.gs || { echo "::error::backend/Code.gs is out of date. Run node scripts/build-gs.mjs and commit it."; exit 1; }
+          node --test backend/test/backend.test.mjs
+
+      - name: Stage the files Apps Script gets
+        env:
+          SCRIPT_ID: ${{ vars.APPS_SCRIPT_ID }}
+        run: |
+          mkdir gas
+          cp backend/Code.gs backend/SourceExport.gs backend/appsscript.json gas/
+          printf '{"scriptId":"%s","rootDir":"."}\n' "$SCRIPT_ID" > gas/.clasp.json
+
+      - name: Sign in
+        env:
+          CLASP_TOKEN: ${{ secrets.CLASP_TOKEN }}
+        run: |
+          test -n "$CLASP_TOKEN" || { echo "::error::The CLASP_TOKEN secret is missing."; exit 1; }
+          printf '%s' "$CLASP_TOKEN" > "$HOME/.clasprc.json"
+          chmod 600 "$HOME/.clasprc.json"
+
+      - name: Push code (replaces every file in the Apps Script project)
+        working-directory: gas
+        run: npx --yes @google/clasp@3.4.1 push --force
+
+      - name: Update the live web app
+        if: ${{ github.event_name == 'push' || inputs.deploy }}
+        working-directory: gas
+        env:
+          DEPLOYMENT_ID: ${{ vars.APPS_SCRIPT_DEPLOYMENT_ID }}
+          DESC: ${{ github.sha }}
+        run: npx --yes @google/clasp@3.4.1 redeploy "$DEPLOYMENT_ID" -d "GitHub ${DESC:0:7}"
+
+      - name: Sign out
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"
