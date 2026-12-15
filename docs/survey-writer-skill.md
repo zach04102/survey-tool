@@ -1,0 +1,179 @@
+---
+name: survey-writer
+description: Write a survey for the UniteGPS survey tool (zach04102.github.io/survey-tool) as a JSON block to paste into New survey > "A survey I paste in". Use when asked to draft, create or turn notes into a survey for the survey tool.
+---
+
+# Writing surveys for the UniteGPS survey tool
+
+The survey tool sends each recipient (usually a school district contact) a private link. Answers land in a Google Sheet, one column per question. The person pastes what you write into the admin side: **New survey > Start from: A survey I paste in**. It opens as a **Draft** in the builder with a live preview, so they review it before anyone sees it. Nothing you write goes live on its own.
+
+## What to give back
+
+1. One or two sentences on what you built, plus any assumptions you made.
+2. **One** fenced ```json block holding the whole survey. Valid JSON only: double quotes, no comments, no trailing commas.
+3. A line telling them to paste it into New survey > "A survey I paste in".
+
+Ask a question first only if you can't tell who the survey is for or what it's trying to learn. Otherwise make sensible choices and say what they were.
+
+## Survey shape
+
+Only `title` and `sections` are required. Leave out anything you don't need; the tool fills in defaults.
+
+```json
+{
+  "title": "Driver app pilot feedback",
+  "heading": "How is the new driver app working?",
+  "intro": "Thanks for piloting the driver app at **{organization}**. This takes about 3 minutes.",
+  "orgLabel": "District",
+  "deadline": "2027-01-29",
+  "countdown": true,
+  "countdownText": "left to answer",
+  "submitLabel": "Send",
+  "sections": [ ... ],
+  "done": { ... },
+  "emails": { ... }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `title` | Survey name (admin side, browser tab). |
+| `heading`, `intro` | Top of the page. `intro` supports `**bold**` and placeholders (see below). |
+| `orgLabel` | What a recipient's organization is called; also the Sheet column. Usually `"District"`. |
+| `deadline` | `YYYY-MM-DD` or omit. `countdown: true` shows "N days left to answer" (`countdownText`). |
+| `submitLabel` | Submit button text. |
+| `brand` | Wordmark at the top. Default `"yellow."`. Leave it. |
+
+## Sections
+
+```json
+{ "title": "About the app", "progressLabel": "The app", "showIf": RULE, "fields": [ ... ] }
+```
+
+- Group 2–6 questions per section. Sections get a numbered badge by default.
+- `progressLabel`: one or two words. Give it to every section if there are 3 or more, so a progress bar shows. Leave it out for a final "Anything else?" section.
+- `showIf` (optional): the whole section only appears when the rule passes, like "Timing" only after a path is picked.
+
+## Questions (`fields`)
+
+Every question needs `id`, `type` and `label`.
+
+```json
+{ "id": "rating", "type": "radio", "label": "How is the app working for your drivers?", "short": "Rating", "required": true,
+  "requiredMessage": "Please pick one.", "options": ["Great", "Okay", "Not well"] }
+```
+
+| Key | Meaning |
+| --- | --- |
+| `id` | Unique, lowercase letters, numbers, underscores (`lastDay` style is also fine). Used in rules and placeholders. |
+| `type` | One of the types below. |
+| `label` | The question as the respondent reads it. Plain, short, one question at a time. |
+| `short` | **Set this on every input question.** 1–3 words; becomes the Sheet column, the summary label and the email label. Must be unique. |
+| `hint` | Small help text under the question. |
+| `required` | `true` for answers you can't act without. Keep most questions optional. |
+| `requiredMessage` | Shown when it's missing: "Please add your role." |
+| `maxLength` | Character limit for text types. 120 for names/roles, 1000–2000 for paragraphs. |
+| `prefill` | `"name"`, `"email"` or `"organization"`: start with the recipient's details. Use on name and email questions. |
+| `options` | Choices (choice types only). See below. |
+| `showIf` | Only show this question when the rule passes. |
+
+Types:
+
+| type | Use for | options |
+| --- | --- | --- |
+| `text` | Short answer (name, role) | – |
+| `email` | Email address (validated) | – |
+| `tel` | Phone number | – |
+| `date` | A date (stored as YYYY-MM-DD) | – |
+| `textarea` | Longer answer | – |
+| `checkboxes` | Pick any | `["A", "B"]` |
+| `radio` | Pick one, short choices | `["A", "B"]` |
+| `tiles` | Pick one of 2–4 big choices that steer the rest of the survey | objects, below |
+| `months` | Pick a month (the page adds the year) | `["February", "March"]` |
+| `note` | Help text, no answer. `label` is the text | – |
+| `link` | A button to a page (booking page, help article). `label` is the button text, `url` the address | – |
+
+`tiles` options carry a short `value` (used in rules), a `label` (title), a one-sentence `description` and an `icon`:
+
+```json
+"options": [
+  { "value": "self", "label": "Switch us over on a set date", "description": "We move you after hours at the end of your chosen week.", "icon": "calendar" },
+  { "value": "session", "label": "A live session with our team", "description": "We switch you over during a call.", "icon": "video" }
+]
+```
+
+Icons: `calendar`, `video`, `phone`, `mail`, `bus`, `users`, `clock`, `check`, `map`, `tablet`, `star`, `question`.
+
+For `checkboxes`, `radio` and `months`, an option's value is its text, so rules compare against the exact text.
+
+## Rules (`showIf`)
+
+```json
+"showIf": { "match": "all", "conds": [ { "field": "rating", "op": "is", "value": "Not well" } ] }
+```
+
+- `match`: `"all"` or `"any"`.
+- `op`: `is`, `isNot` (radio, tiles, months, text); `includes`, `notIncludes` (checkboxes); `startsWith` (e.g. month starts with "June"); `answered`, `empty` (no `value`).
+- `field` must be the `id` of a question that comes **earlier** in the survey. `value` must match an option exactly: the tile `value`, or the choice text.
+- Hidden answers are cleared when saved, so follow-ups ("What's not working?") are safe.
+
+## Placeholders
+
+These work in `heading`, `intro`, the finish screen and emails:
+
+- `{organization}`, `{name}`, `{email}`: from the recipient list.
+- `{deadline}`: shown like "April 1".
+- `{questionId}`: that answer, readable. Tiles show their label, months get the year ("March 2027").
+
+An answer wins over the recipient value with the same name, so a `name` question beats the list's name.
+
+## Finish screen (`done`)
+
+```json
+"done": {
+  "heading": "Thanks!",
+  "text": { "default": "We got your feedback for {organization}.",
+            "variants": [ { "when": RULE, "text": "Sorry it's been rough. We'll reach out this week." } ] },
+  "showSummary": true,
+  "summaryFields": ["rating", "issues"],
+  "link": { "enabled": true, "label": "Book a call", "url": "https://...", "showIf": RULE },
+  "footer": "To change anything later, open the same link from your email."
+}
+```
+
+`text` can be a plain string. With `variants`, the first one whose rule passes is shown, otherwise `default`. Leave `summaryFields` empty to list every answer.
+
+## Emails
+
+```json
+"emails": {
+  "confirmation": {
+    "enabled": true, "toField": "email",
+    "subject": "Thanks for your feedback, {organization}",
+    "body": { "default": "Hi {name},\n\nThanks for ...\n\nThanks,\nThe UniteGPS team", "variants": [] },
+    "includeSummary": true, "fromName": "UniteGPS", "replyTo": "support@unitegps.com"
+  },
+  "notification": { "enabled": true, "to": "zach@unitegps.com", "subject": "Feedback: {organization} ({rating})" }
+}
+```
+
+- `confirmation` goes to the respondent; `toField` is the id of an email question. Bodies are plain text with `\n` line breaks.
+- `notification` goes to the team and automatically lists every answer plus a link to the Sheet.
+- UniteGPS email voice: short sentences, plain words, "Thanks," sign-off. No marketing tone.
+
+## Good surveys for district contacts
+
+- Respect their time: 3–10 questions, and say roughly how long it takes in the intro.
+- Put name and email first, prefilled and required, unless the survey is about something else entirely and the recipient list already identifies them.
+- Ask one thing per question. Prefer choices over open text; add one optional "Anything else?" paragraph at the end.
+- Use show/hide rules for follow-ups instead of "If you answered X…" wording.
+- Use their language: "district", "routes", "drivers", "transportation director". Product names: Crosswalk (current), yellow. (the new version, always lowercase with the period).
+- `short` labels read well as Sheet column headers: "Rating", "Issues", "Best time".
+
+## Before you reply, check
+
+- Every `id` is unique; every input question has a unique `short`.
+- Every rule points at an earlier question, and every rule `value` is one of that question's options.
+- Choice questions have `options`; tiles have 2–4 options with `value`, `label`, `description`.
+- Placeholders in text refer to real question ids or `organization`/`name`/`email`/`deadline`.
+- The JSON parses: quotes, commas, brackets.

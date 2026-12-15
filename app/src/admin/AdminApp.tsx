@@ -3,6 +3,7 @@ import { admin, AuthError, type SurveySummary } from '../api';
 import type { Survey } from '../survey/types';
 import { slugify } from '../survey/core.js';
 import { blankSurvey, copySurvey } from './templates';
+import { importSurvey, ImportError } from './importSurvey';
 import { Editor } from './Editor';
 import { Recipients } from './Recipients';
 import { Responses } from './Responses';
@@ -160,39 +161,61 @@ function SurveyList({ ctx, initial, onUsed }: { ctx: AdminCtx; initial: SurveySu
 function NewSurvey({ ctx, existing, onClose }: { ctx: AdminCtx; existing: SurveySummary[]; onClose: () => void }) {
   const [title, setTitle] = useState('');
   const [from, setFrom] = useState('');
+  const [pasted, setPasted] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [problems, setProblems] = useState<string[]>([]);
   const taken = new Set(existing.map((s) => s.id));
-  let id = slugify(title);
-  for (let n = 2; taken.has(id); n++) id = `${slugify(title).slice(0, 36)}-${n}`;
+  const pasting = from === '__paste__';
+
+  // Title: typed, or taken from the pasted survey.
+  let pastedTitle = '';
+  if (pasting) { const m = /"title"\s*:\s*"([^"]+)"/.exec(pasted); if (m) pastedTitle = m[1]; }
+  const finalTitle = title.trim() || pastedTitle;
+  let id = slugify(finalTitle);
+  for (let n = 2; taken.has(id); n++) id = `${slugify(finalTitle).slice(0, 36)}-${n}`;
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true); setError('');
+    setBusy(true); setProblems([]);
     try {
       let survey: Survey;
-      if (from) survey = copySurvey((await ctx.call<{ survey: Survey }>('get', { id: from })).survey, id, title.trim());
-      else survey = blankSurvey(id, title.trim());
+      if (pasting) survey = importSurvey(pasted, id, finalTitle);
+      else if (from) survey = copySurvey((await ctx.call<{ survey: Survey }>('get', { id: from })).survey, id, finalTitle);
+      else survey = blankSurvey(id, finalTitle);
       await ctx.call('save', { survey });
       ctx.go(`/s/${id}/edit`);
-    } catch (err) { setError((err as Error).message); setBusy(false); }
+    } catch (err) {
+      setProblems(err instanceof ImportError ? err.problems : [(err as Error).message]);
+      setBusy(false);
+    }
   };
 
   return (
     <div className="modal-back" onClick={onClose}>
-      <form className="card modal" onClick={(e) => e.stopPropagation()} onSubmit={create}>
+      <form className={'card modal' + (pasting ? ' wide' : '')} onClick={(e) => e.stopPropagation()} onSubmit={create}>
         <h2>New survey</h2>
-        <div className="field"><label className="q req" htmlFor="ns-title">Title</label>
-          <input id="ns-title" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus placeholder="e.g. Parent app feedback" />
-          {title && <p className="hint">Saved as <code>{id}</code>. This id can't change later.</p>}</div>
         <div className="field"><label className="q" htmlFor="ns-from">Start from</label>
-          <select id="ns-from" value={from} onChange={(e) => setFrom(e.target.value)}>
+          <select id="ns-from" value={from} onChange={(e) => { setFrom(e.target.value); setProblems([]); }}>
             <option value="">A blank survey</option>
+            <option value="__paste__">A survey I paste in (written by Claude)</option>
             {existing.map((s) => <option key={s.id} value={s.id}>A copy of {s.title || s.id}</option>)}
           </select></div>
-        {error && <div className="notice error">{error}</div>}
+        {pasting && (
+          <div className="field"><label className="q" htmlFor="ns-paste">Paste the survey</label>
+            <p className="hint">Ask Claude to write a survey for the survey tool, then paste the whole block it gives you. You'll check it in the builder before anyone sees it.</p>
+            <textarea id="ns-paste" className="mono" rows={10} value={pasted} onChange={(e) => { setPasted(e.target.value); setProblems([]); }} placeholder={'```json\n{ "title": "...", "sections": [ ... ] }\n```'} autoFocus /></div>
+        )}
+        <div className="field"><label className={'q' + (pasting ? '' : ' req')} htmlFor="ns-title">Title</label>
+          <input id="ns-title" type="text" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus={!pasting}
+            placeholder={pastedTitle || 'e.g. Parent app feedback'} />
+          {finalTitle && <p className="hint">Saved as <code>{id}</code>. This id can't change later.{pasting && !title.trim() ? ' Title taken from the pasted survey.' : ''}</p>}</div>
+        {problems.length > 0 && (
+          <div className="notice error">
+            {problems.length === 1 ? problems[0] : <>Fix these, or ask Claude to correct them:<ul>{problems.map((p, i) => <li key={i}>{p}</li>)}</ul></>}
+          </div>
+        )}
         <div className="actions">
-          <button className="btn" type="submit" disabled={!title.trim() || busy}>{busy ? 'Creating…' : 'Create'}</button>
+          <button className="btn" type="submit" disabled={!finalTitle || busy || (pasting && !pasted.trim())}>{busy ? 'Creating…' : 'Create'}</button>
           <button className="btn secondary" type="button" onClick={onClose}>Cancel</button>
         </div>
       </form>

@@ -43,7 +43,10 @@
 .rate { color: var(--text-muted); }
 
 .modal-back { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); display: grid; place-items: center; padding: 16px; z-index: 20; }
-.modal { width: min(480px, 100%); margin: 0; }
+.modal { width: min(480px, 100%); margin: 0; max-height: calc(100vh - 32px); overflow: auto; }
+.modal.wide { width: min(720px, 100%); }
+.modal textarea { width: 100%; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; resize: vertical; }
+.modal .notice ul { margin: 6px 0 0; padding-left: 18px; }
 
 /* Editor */
 .editor { display: flex; flex-direction: column; height: calc(100vh - 49px); }

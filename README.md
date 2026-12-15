@@ -15,6 +15,10 @@ UniteGPS survey tool: build surveys in the admin side, send each person a privat
 
 Surveys are plain data (see `app/src/survey/types.ts`), so the builder edits them and the Sheet stores them. `app/src/survey/core.js` holds the rules, validation and text templates; the page imports it and `scripts/build-gs.mjs` copies it into `Code.gs`, so both sides behave the same.
 
+## Writing surveys with Claude
+
+Ask Claude for a survey and paste its JSON block into **New survey > Start from: A survey I paste in**. It's checked, saved as a Draft and opened in the builder. The instructions Claude follows are in `docs/survey-writer-skill.md` (also available as the *survey-writer* skill); `docs/example-pasted-survey.md` is a sample.
+
 ## Changing things
 
 - **A survey's questions, text or emails:** use the admin side. No code changes.
