@@ -418,7 +418,11 @@ function senders_(who) {
   var s = getSettings_();
   var accounts = [];
   var error = '';
-  try { accounts = sendAsList_(); } catch (e) { error = GMAIL_SCOPES_HINT; }
+  try { accounts = sendAsList_(); } catch (e) {
+    var detail = String((e && e.message) || e);
+    console.error('Gmail send-as list failed: ' + detail);
+    error = 'Gmail isn\'t ready for sending. Google says: ' + detail;
+  }
   return { ok: true, me: { email: who.email, name: who.name, google: who.google }, accounts: accounts,
     sendingEnabled: sendingEnabled_(s), maxPerSend: maxPerSend_(s), reminderGapDays: REMINDER_GAP_DAYS, error: error };
 }
