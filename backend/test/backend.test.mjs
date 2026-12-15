@@ -131,6 +131,67 @@ test('admin needs the key', () => {
   assert.deepEqual(gs.post({ action: 'admin', op: 'list' }), { ok: false, error: 'auth' });
 });
 
+function setSetting(ss, k, v) {
+  const sh = ss.getSheetByName('Settings');
+  sh.appendRow([k, v, '']);
+}
+
+const CLIENT = '123-abc.apps.googleusercontent.com';
+const claims = (over = {}) => ({
+  aud: CLIENT, iss: 'https://accounts.google.com', exp: String(Math.floor(Date.now() / 1000) + 3600),
+  email: 'zach@unitegps.com', email_verified: 'true', hd: 'unitegps.com', ...over,
+});
+
+test('admin config is public and has no secrets', () => {
+  const { ss, gs } = setup();
+  let cfg = gs.get({ api: 'adminConfig' });
+  assert.deepEqual(cfg, { clientId: '', domain: 'unitegps.com', allowKey: true });
+  setSetting(ss, 'GOOGLE_CLIENT_ID', CLIENT);
+  cfg = gs.get({ api: 'adminConfig' });
+  assert.equal(cfg.clientId, CLIENT);
+  assert.equal(JSON.stringify(cfg).includes(gs.props.ADMIN_KEY), false);
+});
+
+test('Google sign-in: only a listed unitegps.com account with a valid token gets in', () => {
+  const { ss, gs } = setup();
+  const ask = (idToken) => gs.post({ action: 'admin', idToken, op: 'ping' });
+  gs.tokeninfo.good = { status: 200, body: claims() };
+  // Sign-in is off until a client ID is set.
+  assert.equal(ask('good').ok, false);
+  setSetting(ss, 'GOOGLE_CLIENT_ID', CLIENT);
+  assert.deepEqual(ask('good'), { ok: true, who: 'zach@unitegps.com' });
+
+  gs.tokeninfo.otherApp = { status: 200, body: claims({ aud: 'someone-else' }) };
+  gs.tokeninfo.expired = { status: 200, body: claims({ exp: String(Math.floor(Date.now() / 1000) - 10) }) };
+  gs.tokeninfo.gmail = { status: 200, body: claims({ email: 'zach@gmail.com', hd: undefined }) };
+  gs.tokeninfo.colleague = { status: 200, body: claims({ email: 'alex@unitegps.com' }) };
+  gs.tokeninfo.unverified = { status: 200, body: claims({ email_verified: 'false' }) };
+  for (const t of ['otherApp', 'expired', 'gmail', 'colleague', 'unverified', 'forged']) {
+    assert.deepEqual(ask(t), { ok: false, error: 'auth' }, t);
+  }
+
+  // Adding someone to ADMIN_EMAILS lets them in.
+  setSetting(ss, 'ADMIN_EMAILS', 'zach@unitegps.com, Alex@unitegps.com');
+  assert.equal(ask('colleague').ok, true);
+});
+
+test('Google sign-in: a good token is checked with Google once, then cached', () => {
+  const { ss, gs } = setup();
+  setSetting(ss, 'GOOGLE_CLIENT_ID', CLIENT);
+  gs.tokeninfo.good = { status: 200, body: claims() };
+  gs.post({ action: 'admin', idToken: 'good', op: 'ping' });
+  gs.post({ action: 'admin', idToken: 'good', op: 'list' });
+  assert.equal(gs.fetches.length, 1);
+});
+
+test('the admin key can be turned off', () => {
+  const { ss, gs, key } = setup();
+  assert.equal(gs.post({ action: 'admin', key, op: 'ping' }).ok, true);
+  setSetting(ss, 'ALLOW_ADMIN_KEY', 'FALSE');
+  assert.deepEqual(gs.post({ action: 'admin', key, op: 'ping' }), { ok: false, error: 'auth' });
+  assert.equal(gs.get({ api: 'adminConfig' }).allowKey, false);
+});
+
 test('admin: create a survey, add recipients, answer it, read responses', () => {
   const { ss, gs, admin } = setup();
   const survey = {

@@ -67,10 +67,28 @@ function queued<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-export async function admin<T extends object>(key: string, op: string, extra: Record<string, unknown> = {}): Promise<T> {
-  const res = await queued(() => post<{ ok: boolean; error?: string } & T>({ action: 'admin', key, op, ...extra }, 3));
+/** Admin sign-in settings the backend shares publicly: the Google client ID, domain, and whether the admin key still works. */
+export interface AdminConfig { clientId: string; domain: string; allowKey: boolean }
+export async function loadAdminConfig(): Promise<AdminConfig> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await fetch(`${API_URL}?api=adminConfig`);
+      return await r.json();
+    } catch (e) {
+      if (attempt >= 2) throw e;
+      await wait(700 * (attempt + 1));
+    }
+  }
+}
+
+/** Admin credentials: a Google ID token is stored as "g:<token>", anything else is the admin key. */
+export const GOOGLE_PREFIX = 'g:';
+
+export async function admin<T extends object>(cred: string, op: string, extra: Record<string, unknown> = {}): Promise<T> {
+  const auth = cred.startsWith(GOOGLE_PREFIX) ? { idToken: cred.slice(GOOGLE_PREFIX.length) } : { key: cred };
+  const res = await queued(() => post<{ ok: boolean; error?: string } & T>({ action: 'admin', ...auth, op, ...extra }, 3));
   if (!res.ok) {
-    if (res.error === 'auth') throw new AuthError('That admin key didn\'t work.');
+    if (res.error === 'auth') throw new AuthError(cred.startsWith(GOOGLE_PREFIX) ? 'Your sign-in expired or isn\'t allowed.' : 'That admin key didn\'t work.');
     throw new Error(res.error || 'Something went wrong.');
   }
   return res;

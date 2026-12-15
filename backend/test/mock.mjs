@@ -60,6 +60,9 @@ export function load(ss) {
   const cache = {};
   const mail = [];
   const logs = [];
+  // Tests set tokeninfo[idToken] = { status, body } to fake Google's tokeninfo endpoint.
+  const tokeninfo = {};
+  const fetches = [];
   const ctx = {
     console, JSON, Date, Math, String, Number, Array, Object, RegExp, Error,
     SpreadsheetApp: { getActiveSpreadsheet: () => ss, openById: () => ss, getUi: () => { throw new Error('no ui'); } },
@@ -70,6 +73,12 @@ export function load(ss) {
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     Utilities: { getUuid: () => randomUUID(), sleep() {} },
     MailApp: { sendEmail: (o) => mail.push(o) },
+    UrlFetchApp: { fetch: (url) => {
+      fetches.push(url);
+      const t = decodeURIComponent(String(url).split('id_token=')[1] || '');
+      const r = tokeninfo[t] || { status: 400, body: { error: 'invalid_token' } };
+      return { getResponseCode: () => r.status, getContentText: () => JSON.stringify(r.body) };
+    } },
     Logger: { log: (m) => logs.push(m) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (t) => ({ setMimeType() { return this; }, text: t }) },
     HtmlService: { createHtmlOutput: (h) => ({ setTitle() { return this; }, html: h }) },
@@ -78,7 +87,7 @@ export function load(ss) {
   vm.runInContext(readFileSync(new URL('../Code.gs', import.meta.url), 'utf8'), ctx);
   const get = (params) => JSON.parse(ctx.doGet({ parameter: params }).text);
   const post = (body) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(body) } }).text);
-  return { ctx, props, cache, mail, logs, get, post };
+  return { ctx, props, cache, mail, logs, get, post, tokeninfo, fetches };
 }
 
 /** The spreadsheet as it is today: Districts, Responses and Settings tabs with the Billings test row. */

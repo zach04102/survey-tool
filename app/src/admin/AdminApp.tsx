@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { admin, AuthError, type SurveySummary } from '../api';
+import { admin, AuthError, GOOGLE_PREFIX, loadAdminConfig, type AdminConfig, type SurveySummary } from '../api';
 import type { Survey } from '../survey/types';
 import { slugify } from '../survey/core.js';
 import { blankSurvey, copySurvey } from './templates';
@@ -15,7 +15,9 @@ const KEY_STORE = 'survey-admin-key';
 function storedKey(): string {
   try { return localStorage.getItem(KEY_STORE) || sessionStorage.getItem(KEY_STORE) || ''; } catch { return ''; }
 }
+/** Google sign-ins last about an hour, so they're kept for this tab only. */
 function storeKey(key: string, remember: boolean) {
+  if (key.startsWith(GOOGLE_PREFIX)) remember = false;
   try {
     localStorage.removeItem(KEY_STORE); sessionStorage.removeItem(KEY_STORE);
     if (key) (remember ? localStorage : sessionStorage).setItem(KEY_STORE, key);
@@ -45,7 +47,13 @@ export default function AdminApp({ route }: { route: string }) {
 
   useEffect(() => { document.title = 'Surveys · admin'; }, []);
 
-  const signOut = useCallback(() => { storeKey('', false); setKey(''); setChecked(false); }, []);
+  const [expired, setExpired] = useState(false);
+  const signOut = useCallback((byUser?: unknown) => {
+    const wasGoogle = storedKey().startsWith(GOOGLE_PREFIX);
+    if (byUser === true) { try { window.google?.accounts.id.disableAutoSelect(); } catch { /* not loaded */ } }
+    else if (wasGoogle) setExpired(true);
+    storeKey('', false); setKey(''); setChecked(false);
+  }, []);
 
   const call = useCallback(async <T extends object>(op: string, extra: Record<string, unknown> = {}) => {
     try { return await admin<T>(key, op, extra); }
@@ -85,12 +93,12 @@ export default function AdminApp({ route }: { route: string }) {
         <div className="notice error">We couldn't reach the survey Sheet. {loadError}</div>
         <div className="actions">
           <button className="btn" type="button" onClick={() => { setLoadError(''); setKey(''); setTimeout(() => setKey(storedKey()), 0); }}>Try again</button>
-          <button className="btn outline" type="button" onClick={signOut}>Sign out</button>
+          <button className="btn outline" type="button" onClick={() => signOut(true)}>Sign out</button>
         </div>
       </div></div>
     );
   }
-  if (!key || !checked) return <KeyGate onKey={(k, remember) => { storeKey(k, remember); setKey(k); }} checking={!!key && !checked} />;
+  if (!key || !checked) return <KeyGate onKey={(k, remember) => { storeKey(k, remember); setExpired(false); setKey(k); }} checking={!!key && !checked} expired={expired} />;
 
   const go = (r: string) => {
     if (guard.current?.()) { setPending(r); return; }
@@ -140,7 +148,7 @@ export default function AdminApp({ route }: { route: string }) {
         </nav>
         <div className="sidebar-foot">
           {meta.sheetUrl && <a className="nav-item" href={meta.sheetUrl} target="_blank" rel="noopener"><SheetIcon /><span>Open the Sheet</span></a>}
-          <button type="button" className="nav-item" onClick={signOut}><SignOutIcon /><span>Sign out</span></button>
+          <button type="button" className="nav-item" onClick={() => signOut(true)}><SignOutIcon /><span>Sign out</span></button>
         </div>
       </aside>
       <div className="shell-main">
@@ -170,23 +178,94 @@ function ThemeToggle() {
   );
 }
 
-function KeyGate({ onKey, checking }: { onKey: (key: string, remember: boolean) => void; checking: boolean }) {
+declare global {
+  interface Window {
+    google?: { accounts: { id: {
+      initialize: (o: Record<string, unknown>) => void;
+      renderButton: (el: HTMLElement, o: Record<string, unknown>) => void;
+      prompt: () => void;
+      disableAutoSelect: () => void;
+    } } };
+  }
+}
+
+let gsiLoading: Promise<void> | null = null;
+function loadGsi(): Promise<void> {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  gsiLoading ||= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => { gsiLoading = null; reject(new Error('Google sign-in didn\'t load.')); };
+    document.head.appendChild(s);
+  });
+  return gsiLoading;
+}
+
+/** Sign-in: Google (unitegps.com accounts on the backend's list) and, while it's allowed, the admin key. */
+function KeyGate({ onKey, checking, expired }: { onKey: (key: string, remember: boolean) => void; checking: boolean; expired: boolean }) {
+  const [cfg, setCfg] = useState<AdminConfig | null>(null);
+  const [cfgError, setCfgError] = useState('');
+  const [gsiError, setGsiError] = useState('');
+  const [showKey, setShowKey] = useState(false);
   const [val, setVal] = useState('');
   const [remember, setRemember] = useState(true);
   const [tried, setTried] = useState(false);
+  const btnRef = useRef<HTMLDivElement>(null);
+  const onKeyRef = useRef(onKey);
+  onKeyRef.current = onKey;
+
+  useEffect(() => { loadAdminConfig().then(setCfg).catch(() => setCfgError('We couldn\'t reach the survey Sheet. Refresh to try again.')); }, []);
+
+  useEffect(() => {
+    if (!cfg?.clientId || checking) return;
+    let gone = false;
+    loadGsi().then(() => {
+      if (gone || !btnRef.current || !window.google) return;
+      const id = window.google.accounts.id;
+      id.initialize({
+        client_id: cfg.clientId,
+        hd: cfg.domain || undefined,
+        auto_select: true,
+        callback: (r: { credential?: string }) => { if (r.credential) onKeyRef.current(GOOGLE_PREFIX + r.credential, false); },
+      });
+      btnRef.current.innerHTML = '';
+      id.renderButton(btnRef.current, { theme: 'outline', size: 'large', text: 'signin_with', shape: 'rectangular', width: 280 });
+      id.prompt();
+    }).catch((e) => setGsiError(e.message));
+    return () => { gone = true; };
+  }, [cfg, checking]);
+
+  const google = !!cfg?.clientId;
+  const keyForm = cfg?.allowKey && (!google || showKey);
   return (
     <div className="admin gate">
       <form className="card" onSubmit={(e) => { e.preventDefault(); setTried(true); onKey(val.trim(), remember); }}>
         <img className="logo full gate-logo" src={`${BASE}brand/yellow-wordmark.svg`} alt="yellow." />
         <img className="logo reversed gate-logo" src={`${BASE}brand/yellow-wordmark-reversed.svg`} alt="" aria-hidden="true" />
         <h1>Survey admin</h1>
-        {checking ? <p className="hint">Checking your key…</p> : <>
-          <p className="hint">Enter the admin key. In the Sheet: Survey tool &gt; Show admin key.</p>
-          <div className="field"><label className="q" htmlFor="key">Admin key</label>
-            <input id="key" type="password" autoComplete="current-password" value={val} onChange={(e) => setVal(e.target.value)} autoFocus /></div>
-          <label className="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember on this device</label>
-          {tried && <p className="field-msg">That key didn't work. Check it and try again.</p>}
-          <div className="actions"><button className="btn" type="submit" disabled={!val.trim()}>Sign in</button></div>
+        {checking ? <p className="hint">Checking your sign-in…</p> : <>
+          {cfgError && <div className="notice error">{cfgError}</div>}
+          {!cfg && !cfgError && <p className="hint">Loading…</p>}
+          {expired && <p className="field-msg">Your sign-in expired or that account isn't allowed. Sign in again.</p>}
+          {google && <>
+            <p className="hint">Sign in with your {cfg!.domain || 'work'} Google account.</p>
+            <div ref={btnRef} className="gsi-button" />
+            {gsiError && <div className="notice error">{gsiError}</div>}
+            {cfg!.allowKey && !showKey && (
+              <p className="hint"><button type="button" className="link-btn" onClick={() => setShowKey(true)}>Use the admin key instead</button></p>
+            )}
+          </>}
+          {cfg && !google && !cfg.allowKey && <div className="notice error">Sign-in isn't set up. Add GOOGLE_CLIENT_ID in the Sheet's Settings tab.</div>}
+          {keyForm && <>
+            <p className="hint">Enter the admin key. In the Sheet: Survey tool &gt; Show admin key.</p>
+            <div className="field"><label className="q" htmlFor="key">Admin key</label>
+              <input id="key" type="password" autoComplete="current-password" value={val} onChange={(e) => setVal(e.target.value)} autoFocus={!google} /></div>
+            <label className="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember on this device</label>
+            {tried && <p className="field-msg">That key didn't work. Check it and try again.</p>}
+            <div className="actions"><button className="btn" type="submit" disabled={!val.trim()}>Sign in</button></div>
+          </>}
         </>}
       </form>
     </div>

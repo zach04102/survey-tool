@@ -17,7 +17,11 @@
  * Web app (Deploy > Manage deployments; Execute as: Me; Who has access: Anyone):
  *   GET  ?api=load&d=<token>                 -> the survey and saved answers for one link
  *   POST {action:'submit', token, data}      -> save answers, send emails
- *   POST {action:'admin', key, op, ...}      -> builder, recipients, responses (needs the admin key)
+ *   GET  ?api=adminConfig                    -> Google sign-in settings for the admin page (no secrets)
+ *   POST {action:'admin', idToken|key, op, ...} -> builder, recipients, responses
+ *
+ * Admin sign-in: Google sign-in (an ID token from a unitegps.com account listed in ADMIN_EMAILS), or the
+ * admin key while ALLOW_ADMIN_KEY is TRUE. See README > Google sign-in.
  */
 
 var TABS = { surveys: 'Surveys', settings: 'Settings' };
@@ -34,7 +38,11 @@ var RECIPIENT_COLS = {
 var RECIPIENT_HEADERS = ['Token', 'Organization', 'Name', 'Email', 'Link', 'Status', 'Submitted at'];
 var DEFAULT_SETTINGS = [
   ['PAGE_URL', 'https://zach04102.github.io/survey-tool/', 'Address of the survey page. Links are built from it.'],
-  ['ADMIN_URL', 'https://zach04102.github.io/survey-tool/#/admin', 'Address of the admin side.']
+  ['ADMIN_URL', 'https://zach04102.github.io/survey-tool/#/admin', 'Address of the admin side.'],
+  ['GOOGLE_CLIENT_ID', '', 'OAuth client ID for admin sign-in (Google Cloud > APIs & Services > Credentials). Blank turns Google sign-in off.'],
+  ['ADMIN_DOMAIN', 'unitegps.com', 'Google Workspace domain every admin must belong to.'],
+  ['ADMIN_EMAILS', 'zach@unitegps.com', 'Who can sign in to the admin side with Google (comma-separated).'],
+  ['ALLOW_ADMIN_KEY', 'TRUE', 'TRUE lets the admin key still work. Set FALSE once Google sign-in works.']
 ];
 var MAX_DEFINITION = 49000; // a Sheet cell holds 50,000 characters
 
@@ -112,6 +120,10 @@ function json_(obj) {
 
 function doGet(e) {
   var p = (e && e.parameter) || {};
+  if (p.api === 'adminConfig') {
+    var cfg = getSettings_();
+    return json_({ clientId: setting_(cfg, 'GOOGLE_CLIENT_ID'), domain: setting_(cfg, 'ADMIN_DOMAIN'), allowKey: keyAllowed_(cfg) });
+  }
   if (p.api === 'load') {
     try { return json_(loadForToken_(String(p.d || '').trim())); }
     catch (err) { return json_({ view: 'error', error: String((err && err.message) || err) }); }
@@ -301,14 +313,59 @@ function sendEmails_(survey, recipient, answers) {
 
 /* ---------- Admin ---------- */
 
-function admin_(body) {
+/** Who is asking: a signed-in admin's email, 'admin key', or null. */
+function adminWho_(body) {
+  var s = getSettings_();
+  if (body.idToken) return verifyGoogleAdmin_(String(body.idToken), s);
   var key = PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
-  if (!key || String(body.key || '') !== key) {
+  if (keyAllowed_(s) && key && String(body.key || '') === key) return 'admin key';
+  return null;
+}
+
+function keyAllowed_(s) {
+  return String(setting_(s, 'ALLOW_ADMIN_KEY')).toUpperCase() !== 'FALSE';
+}
+
+/**
+ * Checks a Google ID token with Google's tokeninfo endpoint: issued for our client ID, not expired,
+ * a verified address in ADMIN_DOMAIN, and listed in ADMIN_EMAILS. Good answers are cached for up to 5 minutes.
+ */
+function verifyGoogleAdmin_(idToken, s) {
+  var clientId = setting_(s, 'GOOGLE_CLIENT_ID');
+  if (!clientId || idToken.length > 4096) return null;
+  var cache = CacheService.getScriptCache();
+  var ck = 'idt:' + idToken.slice(-80);
+  var info = null;
+  var hit = cache.get(ck);
+  if (hit) info = JSON.parse(hit);
+  else {
+    var r = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(idToken), { muteHttpExceptions: true });
+    if (r.getResponseCode() !== 200) return null;
+    info = JSON.parse(r.getContentText());
+  }
+  var expMs = Number(info.exp) * 1000;
+  var email = String(info.email || '').toLowerCase();
+  var domain = String(setting_(s, 'ADMIN_DOMAIN')).toLowerCase();
+  var allowed = String(setting_(s, 'ADMIN_EMAILS')).toLowerCase().split(',').map(function (x) { return x.trim(); }).filter(String);
+  var ok = info.aud === clientId &&
+    (info.iss === 'accounts.google.com' || info.iss === 'https://accounts.google.com') &&
+    expMs > Date.now() &&
+    String(info.email_verified) === 'true' &&
+    (!domain || String(info.hd || '').toLowerCase() === domain) &&
+    allowed.indexOf(email) !== -1;
+  if (!ok) return null;
+  if (!hit) cache.put(ck, JSON.stringify(info), Math.max(1, Math.min(300, Math.floor((expMs - Date.now()) / 1000))));
+  return email;
+}
+
+function admin_(body) {
+  var who = adminWho_(body);
+  if (!who) {
     Utilities.sleep(800); // slow down guessing
     return { ok: false, error: 'auth' };
   }
   switch (body.op) {
-    case 'ping': return { ok: true };
+    case 'ping': return { ok: true, who: who };
     case 'list': return { ok: true, surveys: listSurveys_(), sheetUrl: ss_().getUrl(), pageUrl: getSettings_().PAGE_URL };
     case 'get': return { ok: true, survey: requireSurvey_(body.id).def };
     case 'save': return withLock_(function () { return { ok: true, survey: saveSurvey_(body.survey) }; });
@@ -584,6 +641,13 @@ function findRowByValue_(sh, col, value) {
   var vals = sh.getRange(2, col, sh.getLastRow() - 1, 1).getValues();
   for (var i = 0; i < vals.length; i++) if (String(vals[i][0]).trim() === value) return i + 2;
   return 0;
+}
+
+/** A setting's value, or its default from DEFAULT_SETTINGS when the Settings tab has no row for it. */
+function setting_(s, k) {
+  if (Object.prototype.hasOwnProperty.call(s, k)) return s[k];
+  for (var i = 0; i < DEFAULT_SETTINGS.length; i++) if (DEFAULT_SETTINGS[i][0] === k) return DEFAULT_SETTINGS[i][1];
+  return '';
 }
 
 function getSettings_() {

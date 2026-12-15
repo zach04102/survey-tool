@@ -3,7 +3,7 @@
 UniteGPS survey tool: build surveys in the admin side, send each person a private link, and collect answers in a Google Sheet.
 
 - **Survey page:** `https://zach04102.github.io/survey-tool/?d=<token>` (what recipients open)
-- **Admin side:** `https://zach04102.github.io/survey-tool/#/admin` (needs the admin key: in the Sheet, *Survey tool > Show admin key*)
+- **Admin side:** `https://zach04102.github.io/survey-tool/#/admin` (Google sign-in with an allowed unitegps.com account, or the admin key while `ALLOW_ADMIN_KEY` is TRUE)
 
 ## How it fits together
 
@@ -32,3 +32,15 @@ cd app && npm install && npm run dev       # page at http://localhost:5173/surve
 node scripts/build-gs.mjs && node --test backend/test/backend.test.mjs
 node backend/test/server.mjs 8790          # real Code.gs on an in-memory sheet, for browser tests
 ```
+
+## Google sign-in for the admin side
+
+The admin side accepts Google sign-in from `ADMIN_DOMAIN` accounts listed in `ADMIN_EMAILS` (Settings tab).
+
+1. In Google Cloud, set the OAuth consent screen to **Internal** and create an OAuth client ID of type **Web application**
+   with authorized JavaScript origins `https://zach04102.github.io` and `http://localhost:5173`. No redirect URI or client secret is needed.
+2. Run **Survey tool > Set up** (setupSurveyTool) once to add the new Settings rows, then paste the client ID into `GOOGLE_CLIENT_ID`.
+3. Sign in on the admin page. Once that works, set `ALLOW_ADMIN_KEY` to FALSE.
+
+The backend checks each Google ID token with Google (audience, issuer, expiry, verified email, hosted domain, allowlist).
+Sign-ins last about an hour; after that the page asks you to sign in again.
