@@ -1,0 +1,124 @@
+/*
+ * A survey is plain data (no code), so it can be stored in the Sheet and edited in the builder.
+ */
+
+export type Answers = Record<string, string | string[]>;
+
+export type CondOp = 'is' | 'isNot' | 'includes' | 'notIncludes' | 'startsWith' | 'answered' | 'empty';
+export interface Cond { field: string; op: CondOp; value?: string }
+/** Show something only when the conditions pass. No conditions = always. */
+export interface Rule { match: 'all' | 'any'; conds: Cond[] }
+
+/** Text that can change with the answers: the first variant whose rule passes, else the default. */
+export interface Variants { default: string; variants: Array<{ when: Rule; text: string }> }
+
+export type FieldType =
+  | 'text' | 'email' | 'tel' | 'date' | 'textarea'
+  | 'checkboxes' | 'radio' | 'tiles' | 'months'
+  | 'note' | 'link';
+
+export interface Option {
+  /** Stored value. For checkboxes, multiple choice and months it's the same as the label. */
+  value: string;
+  label: string;
+  /** Choice tiles only. */
+  description?: string;
+  icon?: string;
+}
+
+export interface Field {
+  id: string;
+  type: FieldType;
+  /** Question text. For help text, the text itself. For link buttons, the button text. */
+  label: string;
+  /** Short name for the Sheet column, summary and emails. Defaults to the label. */
+  short?: string;
+  hint?: string;
+  required?: boolean;
+  requiredMessage?: string;
+  maxLength?: number;
+  /** Start with the recipient's name, email or organization. */
+  prefill?: '' | 'name' | 'email' | 'organization';
+  options?: Option[];
+  /** Link buttons only. */
+  url?: string;
+  showIf?: Rule;
+}
+
+export interface Section {
+  id: string;
+  title: string;
+  numbered?: boolean;
+  /** Label in the progress bar. Leave empty to keep the section out of it. */
+  progressLabel?: string;
+  showIf?: Rule;
+  fields: Field[];
+}
+
+export interface EmailSettings {
+  confirmation: {
+    enabled: boolean;
+    /** Field holding the respondent's email. */
+    toField: string;
+    subject: string;
+    body: Variants;
+    includeSummary: boolean;
+    fromName: string;
+    replyTo: string;
+  };
+  notification: {
+    enabled: boolean;
+    /** Comma-separated addresses. */
+    to: string;
+    subject: string;
+  };
+}
+
+export interface Survey {
+  /** Stable id (letters, numbers, dashes). Set once when the survey is created. */
+  id: string;
+  title: string;
+  status: 'draft' | 'open' | 'closed';
+  /** Wordmark at the top; the last character is drawn in the accent color. */
+  brand: string;
+  heading: string;
+  /** Intro paragraph. **bold**, {organization}, {name}, {deadline} and {fieldId} are filled in. */
+  intro: string;
+  /** What a recipient's organization is called, e.g. "District". */
+  orgLabel: string;
+  /** YYYY-MM-DD, or empty. */
+  deadline: string;
+  countdown: boolean;
+  countdownText: string;
+  submitLabel: string;
+  resubmitNotice: string;
+  sections: Section[];
+  done: {
+    heading: string;
+    text: Variants;
+    showSummary: boolean;
+    /** Field ids for the summary; empty = every answered field. */
+    summaryFields: string[];
+    link: { enabled: boolean; label: string; url: string; showIf?: Rule };
+    footer: string;
+  };
+  /** Only sent to the admin side, never to respondents. */
+  emails?: EmailSettings;
+  messages: {
+    closed: { heading: string; text: string };
+    invalid: { heading: string; text: string };
+  };
+}
+
+export interface Recipient { name: string; email: string; organization: string }
+
+/** What the script sends for one link (?api=load&d=<token>). */
+export interface Boot {
+  view: 'form' | 'closed' | 'invalid';
+  token: string;
+  survey: Survey | null;
+  recipient: Recipient | null;
+  existing: Answers | null;
+}
+
+export interface SubmitResult { ok: boolean; error?: string }

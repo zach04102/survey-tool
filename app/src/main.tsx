@@ -1,0 +1,20 @@
+import { lazy, StrictMode, Suspense, useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { RespondentApp } from './App';
+import './styles.css';
+
+// The admin side loads separately so recipients never download it.
+const AdminApp = lazy(() => import('./admin/AdminApp'));
+
+function Root() {
+  const [hash, setHash] = useState(location.hash);
+  useEffect(() => {
+    const on = () => setHash(location.hash);
+    window.addEventListener('hashchange', on);
+    return () => window.removeEventListener('hashchange', on);
+  }, []);
+  if (hash.startsWith('#/admin')) return <Suspense fallback={null}><AdminApp route={hash.slice('#/admin'.length)} /></Suspense>;
+  return <RespondentApp />;
+}
+
+createRoot(document.getElementById('root')!).render(<StrictMode><Root /></StrictMode>);

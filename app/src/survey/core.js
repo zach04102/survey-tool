@@ -1,0 +1,256 @@
+/*
+ * Survey core: rules, validation, values and text templates.
+ *
+ * Plain JavaScript shared by the page (imported) and the Apps Script backend
+ * (copied into Code.gs by scripts/build-gs.mjs, with `export` removed).
+ * Keep it free of browser and Apps Script APIs.
+ */
+
+export var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export var INPUT_TYPES = ['text', 'email', 'tel', 'date', 'textarea', 'checkboxes', 'radio', 'tiles', 'months'];
+
+/** Fields that hold an answer (help text and link buttons don't). */
+export function isInput(field) {
+  return INPUT_TYPES.indexOf(field.type) !== -1;
+}
+
+export function isListField(field) {
+  return field.type === 'checkboxes';
+}
+
+export function allFields(survey) {
+  var out = [];
+  (survey.sections || []).forEach(function (s) { (s.fields || []).forEach(function (f) { out.push(f); }); });
+  return out;
+}
+
+export function inputFields(survey) {
+  return allFields(survey).filter(isInput);
+}
+
+export function findField(survey, id) {
+  var all = allFields(survey);
+  for (var i = 0; i < all.length; i++) if (all[i].id === id) return all[i];
+  return null;
+}
+
+// ---------- Rules ----------
+// A rule is { match: 'all' | 'any', conds: [{ field, op, value }] }.
+// ops: is, isNot, includes, notIncludes, startsWith, answered, empty
+
+function asList(v) {
+  if (Array.isArray(v)) return v;
+  return v === undefined || v === null || v === '' ? [] : [String(v)];
+}
+
+export function checkCond(cond, answers) {
+  var v = answers ? answers[cond.field] : undefined;
+  var vals = asList(v);
+  var target = cond.value === undefined || cond.value === null ? '' : String(cond.value);
+  switch (cond.op) {
+    case 'is': return vals.length === 1 ? vals[0] === target : vals.join(', ') === target;
+    case 'isNot': return !(vals.length === 1 ? vals[0] === target : vals.join(', ') === target);
+    case 'includes': return vals.indexOf(target) !== -1;
+    case 'notIncludes': return vals.indexOf(target) === -1;
+    case 'startsWith': return vals.some(function (x) { return String(x).indexOf(target) === 0; });
+    case 'answered': return vals.some(function (x) { return String(x).trim() !== ''; });
+    case 'empty': return !vals.some(function (x) { return String(x).trim() !== ''; });
+    default: return true;
+  }
+}
+
+/** No rule, or a rule with no conditions, always passes. */
+export function checkRule(rule, answers) {
+  if (!rule || !rule.conds || !rule.conds.length) return true;
+  return rule.match === 'any'
+    ? rule.conds.some(function (c) { return checkCond(c, answers); })
+    : rule.conds.every(function (c) { return checkCond(c, answers); });
+}
+
+/** Is this field visible? Its section must be visible too. */
+export function fieldShown(survey, field, answers) {
+  var secs = survey.sections || [];
+  for (var i = 0; i < secs.length; i++) {
+    if ((secs[i].fields || []).indexOf(field) !== -1) {
+      return checkRule(secs[i].showIf, answers) && checkRule(field.showIf, answers);
+    }
+  }
+  return checkRule(field.showIf, answers);
+}
+
+// ---------- Values ----------
+
+export function hasValue(field, v) {
+  if (Array.isArray(v)) return v.length > 0;
+  var s = String(v === undefined || v === null ? '' : v).trim();
+  if (!s) return false;
+  return field.type === 'email' ? EMAIL_RE.test(s) : true;
+}
+
+/** Year a month falls in, counting from `now`: this year if not yet past, otherwise next year. */
+export function yearFor(monthName, now) {
+  now = now || new Date();
+  var m = MONTH_NAMES.indexOf(String(monthName).split(' ')[0]);
+  if (m === -1) return null;
+  return m >= now.getMonth() ? now.getFullYear() : now.getFullYear() + 1;
+}
+
+function pad(n) { return (n < 10 ? '0' : '') + n; }
+
+/** "2027-04-01" -> "April 1". Other text is returned as is. */
+export function formatDeadline(iso) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return String(iso || '');
+  return MONTH_NAMES[+m[2] - 1] + ' ' + (+m[3]);
+}
+
+/** "2027-06-04" -> "June 4, 2027". */
+export function formatDate(iso) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return String(iso || '');
+  return MONTH_NAMES[+m[2] - 1] + ' ' + (+m[3]) + ', ' + m[1];
+}
+
+/** Days from `now` to a YYYY-MM-DD date (negative once past), or null. */
+export function daysUntil(iso, now) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return null;
+  now = now || new Date();
+  var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  var due = new Date(+m[1], +m[2] - 1, +m[3]);
+  return Math.round((due.getTime() - today.getTime()) / 86400000);
+}
+
+export function todayIso(now) {
+  now = now || new Date();
+  return now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+}
+
+/** Option label for a stored value (choice tiles store a short value). */
+export function optionLabel(field, value) {
+  var opts = field.options || [];
+  for (var i = 0; i < opts.length; i++) if (opts[i].value === value) return opts[i].label;
+  return value;
+}
+
+/** How an answer reads in the summary, emails and the Sheet. */
+export function displayValue(field, v) {
+  if (!field) return Array.isArray(v) ? v.join(', ') : String(v === undefined || v === null ? '' : v);
+  if (Array.isArray(v)) return v.map(function (x) { return optionLabel(field, x); }).join(', ');
+  var s = String(v === undefined || v === null ? '' : v);
+  if (!s) return '';
+  if (field.type === 'tiles' || field.type === 'radio') return optionLabel(field, s);
+  if (field.type === 'months') { var y = yearFor(s); return y ? s + ' ' + y : s; }
+  if (field.type === 'date') return formatDate(s);
+  return s;
+}
+
+/** Short name used for Sheet columns, the summary and emails. */
+export function shortLabel(field) {
+  return (field.short && String(field.short).trim()) || field.label || field.id;
+}
+
+// ---------- Validation ----------
+
+/** Cleaned answers for every input field: trimmed, capped, choices limited to real options. */
+export function cleanAnswers(survey, data) {
+  data = data || {};
+  var out = {};
+  inputFields(survey).forEach(function (f) {
+    var v = data[f.id];
+    if (isListField(f)) {
+      var allowed = (f.options || []).map(function (o) { return o.value; });
+      out[f.id] = (Array.isArray(v) ? v : []).map(String).filter(function (x, i, arr) { return allowed.indexOf(x) !== -1 && arr.indexOf(x) === i; });
+    } else if (f.type === 'radio' || f.type === 'tiles' || f.type === 'months') {
+      var ok = (f.options || []).some(function (o) { return o.value === v; });
+      out[f.id] = ok ? String(v) : '';
+    } else if (f.type === 'date') {
+      out[f.id] = /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '';
+    } else {
+      var s = String(v === undefined || v === null ? '' : v).trim();
+      out[f.id] = s.slice(0, f.maxLength || 2000);
+    }
+  });
+  return out;
+}
+
+/** Message for one field, or '' if it's fine. */
+export function fieldError(field, answers) {
+  var v = answers[field.id];
+  var s = typeof v === 'string' ? v.trim() : '';
+  if (field.type === 'email' && s && !EMAIL_RE.test(s)) return 'That email doesn\'t look right.';
+  if (field.required && !hasValue(field, v)) return field.requiredMessage || 'Please fill this in.';
+  return '';
+}
+
+/** [[fieldId, message], ...] for visible fields, in page order. */
+export function validate(survey, answers) {
+  var out = [];
+  inputFields(survey).forEach(function (f) {
+    if (!fieldShown(survey, f, answers)) return;
+    var msg = fieldError(f, answers);
+    if (msg) out.push([f.id, msg]);
+  });
+  return out;
+}
+
+// ---------- Text templates ----------
+// {fieldId} becomes that answer; also {organization}, {name}, {email} (the recipient) and {deadline}.
+// Variants: { default: '...', variants: [{ when: rule, text: '...' }] } -> first matching variant wins.
+
+export function fillTemplate(text, survey, answers, extra) {
+  extra = extra || {};
+  return String(text || '').replace(/\{([A-Za-z0-9_]+)\}/g, function (all, key) {
+    // An answer wins over a built-in value with the same name (e.g. a "name" question beats the recipient's name).
+    var f = findField(survey, key);
+    if (f && isInput(f) && answers && hasValue(f, answers[key])) return displayValue(f, answers[key]);
+    if (Object.prototype.hasOwnProperty.call(extra, key)) return String(extra[key] === undefined || extra[key] === null ? '' : extra[key]);
+    if (f && isInput(f)) return '';
+    return all;
+  });
+}
+
+export function pickVariant(v, answers) {
+  if (!v) return '';
+  if (typeof v === 'string') return v;
+  var list = v.variants || [];
+  for (var i = 0; i < list.length; i++) if (checkRule(list[i].when, answers)) return list[i].text || '';
+  return v['default'] || '';
+}
+
+/** Values every template can use besides answers. */
+export function templateVars(survey, recipient) {
+  recipient = recipient || {};
+  return {
+    organization: recipient.organization || '',
+    name: recipient.name || '',
+    email: recipient.email || '',
+    deadline: formatDeadline(survey.deadline)
+  };
+}
+
+/** Rows for the finish-screen summary and emails. */
+export function summaryRows(survey, answers, recipient, fieldIds) {
+  var rows = [];
+  if (recipient && recipient.organization) rows.push([survey.orgLabel || 'Organization', recipient.organization]);
+  var ids = fieldIds && fieldIds.length ? fieldIds : inputFields(survey).map(function (f) { return f.id; });
+  ids.forEach(function (id) {
+    var f = findField(survey, id);
+    if (!f || !isInput(f) || !fieldShown(survey, f, answers)) return;
+    var val = displayValue(f, answers[id]);
+    if (val) rows.push([shortLabel(f), val]);
+  });
+  return rows;
+}
+
+/** Fields that drive a section's progress: its required fields, or all its inputs if none are required. */
+export function progressFields(section) {
+  var inputs = (section.fields || []).filter(isInput);
+  var req = inputs.filter(function (f) { return f.required; });
+  return req.length ? req : inputs;
+}
+
+export function slugify(text) {
+  return String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'survey';
+}
