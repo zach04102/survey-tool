@@ -534,7 +534,7 @@ function sendTest_(who, body) {
   var fyi = fyiFor_(def, kind, plan);
   var sample = plan.go.filter(function (r) { return parseCc(r.cc).list.length; })[0] || plan.go[0] ||
     plan.skip.filter(function (r) { return r.link; })[0] ||
-    { organization: 'Sample ' + (def.orgLabel || 'Organization'), name: 'Sample person', email: who.email, link: String(getSettings_().PAGE_URL || '') + '?d=sample', cc: '' };
+    { organization: 'Sample ' + (def.orgLabel || 'Organization'), name: 'Sample person', email: who.email, link: linkFor_('sample'), cc: '' };
   var who_ = sample.organization || sample.name;
   var log = [];
   var ccs = parseCc(sample.cc).list;
@@ -749,15 +749,22 @@ function checkDefinition_(def) {
   if (JSON.stringify(def).length > MAX_DEFINITION) throw new Error('This survey is too large to save.');
 }
 
+/** A recipient's link, always built from PAGE_URL now, so changing PAGE_URL moves every link (shown and emailed) at once. */
+function linkFor_(token, base) {
+  base = base === undefined ? String(getSettings_().PAGE_URL || '').trim() : base;
+  return token && base ? base + '?d=' + token : '';
+}
+
 function readRecipients_(s) {
   var sh = sheetById_(s.recipientsId);
   if (!sh || sh.getLastRow() < 2) return [];
   var c = recipientCols_(sh);
+  var base = String(getSettings_().PAGE_URL || '').trim();
   var vals = sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).getDisplayValues();
   return vals.map(function (r) {
     var get = function (k) { return c[k] ? String(r[c[k] - 1]).trim() : ''; };
     return { token: get('token'), organization: get('organization'), name: get('name'), email: get('email'),
-      link: get('link'), status: get('status'), submitted: get('submitted'), invited: get('invited'), reminded: get('reminded'),
+      link: linkFor_(get('token'), base), status: get('status'), submitted: get('submitted'), invited: get('invited'), reminded: get('reminded'),
       cc: get('cc'), fyi: get('fyi') };
   }).filter(function (r) { return r.token || r.organization || r.name || r.email; });
 }
@@ -795,7 +802,7 @@ function saveRecipients_(s, rows) {
     line[c.name - 1] = String(r.name || '').trim();
     line[c.email - 1] = String(r.email || '').trim();
     line[c.cc - 1] = formatCc(parseCc(r.cc).list);
-    line[c.link - 1] = base ? base + '?d=' + token : '';
+    line[c.link - 1] = linkFor_(token, base); // kept in the Sheet for reference; the app always rebuilds it from PAGE_URL
     return line;
   }).filter(function (line) { return line[c.organization - 1] || line[c.name - 1] || line[c.email - 1]; });
 

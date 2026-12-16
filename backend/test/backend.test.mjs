@@ -521,6 +521,17 @@ test('MAX_PER_SEND counts the FYIs too', () => {
   assert.match(g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: tokensFor(['Fort Cherry', 'Weld']), confirm: 2 }).error, /4 emails counting the FYIs/);
 });
 
+test('changing PAGE_URL moves every link, shown and emailed, with no re-save', () => {
+  const { ss, admin, g, gs, sender, tokensFor } = sendSetup();
+  setSetting(ss, 'PAGE_URL', 'https://signup.example.org/');
+  const rows = admin('recipients', { id: 'yellow-signup' }).rows;
+  assert.ok(rows.filter((r) => r.token).every((r) => r.link === 'https://signup.example.org/?d=' + r.token));
+  g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  const r = g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: tokensFor(['Fort Cherry', 'Weld']), confirm: 2 });
+  assert.equal(r.sent, 2);
+  assert.ok(gs.gmail.slice(-2).every((m) => m.body.includes('https://signup.example.org/?d=') && !m.body.includes('github.io')));
+});
+
 test('one call loads a whole admin screen, and saves show up right away despite the cache', () => {
   const { admin } = setup();
   const p = admin('page', { id: 'yellow-signup', parts: ['survey', 'recipients', 'list'] });
