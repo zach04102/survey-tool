@@ -173,7 +173,8 @@ function OptionsEditor({ field, onChange }: { field: Field; onChange: (opts: Opt
             <Remove onClick={() => onChange(opts.filter((_, j) => j !== i))} label="Remove choice" />
           </div>
           <textarea rows={2} value={o.description || ''} onChange={(e) => upd(i, { description: e.target.value })} placeholder="Description" aria-label="Description" />
-          <span className="ed-hint">Saved as <code>{o.value}</code></span>
+          <input value={o.short || ''} onChange={(e) => upd(i, { short: e.target.value || undefined })} placeholder="Short name for admin screens (optional)" aria-label="Short name" />
+          <span className="ed-hint">Saved as <code>{o.value}</code>{o.short ? <>. Shows as "{o.short}" on the Responses page.</> : null}</span>
         </div>
       ))}
       <button type="button" className="linkbtn small" onClick={() => {

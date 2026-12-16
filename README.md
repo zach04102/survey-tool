@@ -45,6 +45,12 @@ The admin side accepts Google sign-in from `ADMIN_DOMAIN` accounts listed in `AD
 The backend checks each Google ID token with Google (audience, issuer, expiry, verified email, hosted domain, allowlist).
 Sign-ins last about an hour; after that the page asks you to sign in again.
 
+## Responses page and hover cards
+
+The Responses page shows each answer as a card (newest first, no side-scrolling). Recipients shows the same summary when you hover over a district's status. **All answers in the Sheet** has every question.
+
+What the cards show comes from `responseView` in the survey definition: a list of question ids, or `{ "label": "Migration", "fields": ["month", "weeks"] }` to join several into one line. Without it, every question shows. Choice tiles can have a short name for these screens (the "Short name" box under each choice in the editor). Both lists can show 10, 25, 50 or all rows; the choice is remembered in the browser.
+
 ## Sending invites and reminders
 
 Recipients > **Send invites** / **Send reminders** email each person their own link from Gmail, through the Apps Script backend.

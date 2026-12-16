@@ -75,7 +75,7 @@ test('submit updates the row in place, keeps extra columns, clears hidden answer
   assert.equal(gs.mail.length, 2);
   const [conf, note] = gs.mail;
   assert.equal(conf.to, 'zach@unitegps.com');
-  assert.match(conf.subject, /^Your move to yellow\. is set for March 20\d\d$/);
+  assert.match(conf.subject, /^Your migration to yellow\. is set for March 20\d\d$/);
   assert.match(conf.body, /^Hi Zach,/);
   assert.match(conf.body, /live session in March 20\d\d/);
   assert.equal(conf.replyTo, 'support@unitegps.com');

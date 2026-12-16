@@ -1,10 +1,22 @@
 {
   "id": "yellow-signup",
+  "responseView": [
+    "name",
+    "path",
+    {
+      "label": "Migration",
+      "fields": [
+        "month",
+        "weeks"
+      ]
+    },
+    "notes"
+  ],
   "title": "yellow. transition sign-up",
   "status": "open",
   "brand": "yellow.",
-  "heading": "Pick your move to yellow.",
-  "intro": "yellow. is the new version of Crosswalk. Your logins and data move with you. Choose the month that works best for **{organization}**, and tell us whether you'd like a live session with our team. Please submit by {deadline}. Every district moves by the end of June.",
+  "heading": "Plan your migration to yellow.",
+  "intro": "yellow. is the new version of Crosswalk. Your logins and data move with you. Choose the month that works best for **{organization}**, and tell us whether you'd like a live session with our team. Please submit by {deadline}. Every district migrates by the end of June.",
   "orgLabel": "District",
   "deadline": "2027-04-01",
   "countdown": true,
@@ -13,113 +25,429 @@
   "resubmitNotice": "You've already sent us your choice. Update anything below and submit again.",
   "sections": [
     {
-      "id": "about", "title": "About you", "numbered": true, "progressLabel": "About you",
+      "id": "about",
+      "title": "About you",
+      "numbered": true,
+      "progressLabel": "About you",
       "fields": [
-        { "id": "name", "type": "text", "label": "Your name", "short": "Name", "required": true, "requiredMessage": "Please add your name.", "maxLength": 120, "prefill": "name" },
-        { "id": "role", "type": "text", "label": "Your role", "short": "Role", "required": true, "requiredMessage": "Please add your role.", "maxLength": 120 },
-        { "id": "email", "type": "email", "label": "Email", "short": "Email", "required": true, "requiredMessage": "Please add your email.", "maxLength": 200, "prefill": "email" },
-        { "id": "phone", "type": "tel", "label": "Best phone number", "short": "Phone", "maxLength": 40 }
+        {
+          "id": "name",
+          "type": "text",
+          "label": "Your name",
+          "short": "Name",
+          "required": true,
+          "requiredMessage": "Please add your name.",
+          "maxLength": 120,
+          "prefill": "name"
+        },
+        {
+          "id": "role",
+          "type": "text",
+          "label": "Your role",
+          "short": "Role",
+          "required": true,
+          "requiredMessage": "Please add your role.",
+          "maxLength": 120
+        },
+        {
+          "id": "email",
+          "type": "email",
+          "label": "Email",
+          "short": "Email",
+          "required": true,
+          "requiredMessage": "Please add your email.",
+          "maxLength": 200,
+          "prefill": "email"
+        },
+        {
+          "id": "phone",
+          "type": "tel",
+          "label": "Best phone number",
+          "short": "Phone",
+          "maxLength": 40
+        }
       ]
     },
     {
-      "id": "usage", "title": "How your district uses Crosswalk", "numbered": true, "progressLabel": "Your district",
+      "id": "usage",
+      "title": "How your district uses Crosswalk",
+      "numbered": true,
+      "progressLabel": "Your district",
       "fields": [
-        { "id": "uses", "type": "checkboxes", "label": "Which parts of Crosswalk do you use?", "short": "Modules used",
+        {
+          "id": "uses",
+          "type": "checkboxes",
+          "label": "Which parts of Crosswalk do you use?",
+          "short": "Modules used",
           "options": [
-            { "value": "Routing / Route Creator", "label": "Routing / Route Creator" },
-            { "value": "Field trips", "label": "Field trips" },
-            { "value": "GPS tracking and Route History", "label": "GPS tracking and Route History" },
-            { "value": "Driver tablets (navigation, Stop Check)", "label": "Driver tablets (navigation, Stop Check)" },
-            { "value": "Parent app and notifications", "label": "Parent app and notifications" },
-            { "value": "SMS / Communication Center", "label": "SMS / Communication Center" },
-            { "value": "Inspections", "label": "Inspections" },
-            { "value": "Other", "label": "Other" }
-          ] },
-        { "id": "users", "type": "checkboxes", "label": "Who uses Crosswalk in your district?", "short": "Who uses Crosswalk",
+            {
+              "value": "Routing / Route Creator",
+              "label": "Routing / Route Creator"
+            },
+            {
+              "value": "Field trips",
+              "label": "Field trips"
+            },
+            {
+              "value": "GPS tracking and Route History",
+              "label": "GPS tracking and Route History"
+            },
+            {
+              "value": "Driver tablets (navigation, Stop Check)",
+              "label": "Driver tablets (navigation, Stop Check)"
+            },
+            {
+              "value": "Parent app and notifications",
+              "label": "Parent app and notifications"
+            },
+            {
+              "value": "SMS / Communication Center",
+              "label": "SMS / Communication Center"
+            },
+            {
+              "value": "Inspections",
+              "label": "Inspections"
+            },
+            {
+              "value": "Other",
+              "label": "Other"
+            }
+          ]
+        },
+        {
+          "id": "users",
+          "type": "checkboxes",
+          "label": "Who uses Crosswalk in your district?",
+          "short": "Who uses Crosswalk",
           "options": [
-            { "value": "Transportation director", "label": "Transportation director" },
-            { "value": "Routing staff", "label": "Routing staff" },
-            { "value": "Dispatch / office staff", "label": "Dispatch / office staff" },
-            { "value": "School office staff", "label": "School office staff" },
-            { "value": "Drivers", "label": "Drivers" },
-            { "value": "Other", "label": "Other" }
-          ] }
+            {
+              "value": "Transportation director",
+              "label": "Transportation director"
+            },
+            {
+              "value": "Routing staff",
+              "label": "Routing staff"
+            },
+            {
+              "value": "Dispatch / office staff",
+              "label": "Dispatch / office staff"
+            },
+            {
+              "value": "School office staff",
+              "label": "School office staff"
+            },
+            {
+              "value": "Drivers",
+              "label": "Drivers"
+            },
+            {
+              "value": "Other",
+              "label": "Other"
+            }
+          ]
+        }
       ]
     },
     {
-      "id": "move", "title": "How you'd like to move", "numbered": true, "progressLabel": "Your move",
+      "id": "move",
+      "title": "How you'd like to migrate",
+      "numbered": true,
+      "progressLabel": "Your migration",
       "fields": [
-        { "id": "path", "type": "tiles", "label": "Choose one", "short": "Path", "required": true, "requiredMessage": "Please choose how you'd like to move.",
+        {
+          "id": "path",
+          "type": "tiles",
+          "label": "Choose one",
+          "short": "Path",
+          "required": true,
+          "requiredMessage": "Please choose how you'd like to migrate.",
           "options": [
-            { "value": "self", "label": "Switch us over on a set date", "icon": "calendar",
-              "description": "We move your district after hours at the end of your chosen week. You start the next week in yellow., with help articles and videos to get going." },
-            { "value": "session", "label": "A live session with our team", "icon": "video",
-              "description": "We switch you over during the call and walk you through yellow. together." }
-          ] }
+            {
+              "value": "self",
+              "label": "Migrate us on a set date",
+              "short": "Set date",
+              "icon": "calendar",
+              "description": "We migrate your district after hours at the end of your chosen week. You start the next week in yellow., with help articles and videos to get going."
+            },
+            {
+              "value": "session",
+              "label": "A live session with our team",
+              "short": "Live session",
+              "icon": "video",
+              "description": "We migrate you during the call and walk you through yellow. together."
+            }
+          ]
+        }
       ]
     },
     {
-      "id": "timing", "title": "Timing", "numbered": true, "progressLabel": "Timing",
-      "showIf": { "match": "all", "conds": [{ "field": "path", "op": "answered" }] },
+      "id": "timing",
+      "title": "Timing",
+      "numbered": true,
+      "progressLabel": "Timing",
+      "showIf": {
+        "match": "all",
+        "conds": [
+          {
+            "field": "path",
+            "op": "answered"
+          }
+        ]
+      },
       "fields": [
-        { "id": "timing_self", "type": "note", "label": "We'll switch you over after hours at the end of your chosen week and email you the exact date ahead of time.",
-          "showIf": { "match": "all", "conds": [{ "field": "path", "op": "is", "value": "self" }] } },
-        { "id": "timing_session", "type": "note", "label": "Your switch happens during your session, so your session date is your move date. Pick a month here, then book a time in that month.",
-          "showIf": { "match": "all", "conds": [{ "field": "path", "op": "is", "value": "session" }] } },
-        { "id": "month", "type": "months", "label": "Which month?", "short": "Month", "required": true, "requiredMessage": "Please pick a month.",
+        {
+          "id": "timing_self",
+          "type": "note",
+          "label": "We'll migrate you after hours at the end of your chosen week and email you the exact date ahead of time.",
+          "showIf": {
+            "match": "all",
+            "conds": [
+              {
+                "field": "path",
+                "op": "is",
+                "value": "self"
+              }
+            ]
+          }
+        },
+        {
+          "id": "timing_session",
+          "type": "note",
+          "label": "Your migration happens during your session, so your session date is your migration date. Pick a month here, then book a time in that month.",
+          "showIf": {
+            "match": "all",
+            "conds": [
+              {
+                "field": "path",
+                "op": "is",
+                "value": "session"
+              }
+            ]
+          }
+        },
+        {
+          "id": "month",
+          "type": "months",
+          "label": "Which month?",
+          "short": "Month",
+          "required": true,
+          "requiredMessage": "Please pick a month.",
           "options": [
-            { "value": "February", "label": "February" }, { "value": "March", "label": "March" }, { "value": "April", "label": "April" },
-            { "value": "May", "label": "May" }, { "value": "June", "label": "June" }
-          ] },
-        { "id": "weeks", "type": "checkboxes", "label": "Which week of that month works best?", "short": "Preferred weeks",
-          "showIf": { "match": "all", "conds": [{ "field": "path", "op": "is", "value": "self" }] },
+            {
+              "value": "February",
+              "label": "February"
+            },
+            {
+              "value": "March",
+              "label": "March"
+            },
+            {
+              "value": "April",
+              "label": "April"
+            },
+            {
+              "value": "May",
+              "label": "May"
+            },
+            {
+              "value": "June",
+              "label": "June"
+            }
+          ]
+        },
+        {
+          "id": "weeks",
+          "type": "checkboxes",
+          "label": "Which week of that month works best?",
+          "short": "Preferred weeks",
+          "showIf": {
+            "match": "all",
+            "conds": [
+              {
+                "field": "path",
+                "op": "is",
+                "value": "self"
+              }
+            ]
+          },
           "options": [
-            { "value": "1st week", "label": "1st week" }, { "value": "2nd week", "label": "2nd week" }, { "value": "3rd week", "label": "3rd week" },
-            { "value": "4th week", "label": "4th week" }, { "value": "No preference", "label": "No preference" }
-          ] },
-        { "id": "avoid", "type": "textarea", "label": "Any dates or weeks we should avoid?", "short": "Dates to avoid", "hint": "Testing, breaks, board meetings, etc.", "maxLength": 1000,
-          "showIf": { "match": "all", "conds": [{ "field": "path", "op": "is", "value": "self" }] } },
-        { "id": "lastDay", "type": "date", "label": "When is your last day of school?", "short": "Last day of school",
-          "showIf": { "match": "all", "conds": [{ "field": "month", "op": "startsWith", "value": "June" }] } },
-        { "id": "attendees", "type": "textarea", "label": "Who should attend the session?", "short": "Session attendees", "maxLength": 1000,
+            {
+              "value": "1st week",
+              "label": "1st week"
+            },
+            {
+              "value": "2nd week",
+              "label": "2nd week"
+            },
+            {
+              "value": "3rd week",
+              "label": "3rd week"
+            },
+            {
+              "value": "4th week",
+              "label": "4th week"
+            },
+            {
+              "value": "No preference",
+              "label": "No preference"
+            }
+          ]
+        },
+        {
+          "id": "avoid",
+          "type": "textarea",
+          "label": "Any dates or weeks we should avoid?",
+          "short": "Dates to avoid",
+          "hint": "Testing, breaks, board meetings, etc.",
+          "maxLength": 1000,
+          "showIf": {
+            "match": "all",
+            "conds": [
+              {
+                "field": "path",
+                "op": "is",
+                "value": "self"
+              }
+            ]
+          }
+        },
+        {
+          "id": "lastDay",
+          "type": "date",
+          "label": "When is your last day of school?",
+          "short": "Last day of school",
+          "showIf": {
+            "match": "all",
+            "conds": [
+              {
+                "field": "month",
+                "op": "startsWith",
+                "value": "June"
+              }
+            ]
+          }
+        },
+        {
+          "id": "attendees",
+          "type": "textarea",
+          "label": "Who should attend the session?",
+          "short": "Session attendees",
+          "maxLength": 1000,
           "hint": "Names and roles. Invite anyone who uses Crosswalk, like routing, dispatch or office staff.",
-          "showIf": { "match": "all", "conds": [{ "field": "path", "op": "is", "value": "session" }] } },
-        { "id": "book", "type": "link", "label": "Book your session time", "url": "https://calendar.app.google/u1G4KGpPYxNASxYj9",
-          "showIf": { "match": "all", "conds": [{ "field": "path", "op": "is", "value": "session" }, { "field": "month", "op": "answered" }] } }
+          "showIf": {
+            "match": "all",
+            "conds": [
+              {
+                "field": "path",
+                "op": "is",
+                "value": "session"
+              }
+            ]
+          }
+        },
+        {
+          "id": "book",
+          "type": "link",
+          "label": "Book your session time",
+          "url": "https://calendar.app.google/u1G4KGpPYxNASxYj9",
+          "showIf": {
+            "match": "all",
+            "conds": [
+              {
+                "field": "path",
+                "op": "is",
+                "value": "session"
+              },
+              {
+                "field": "month",
+                "op": "answered"
+              }
+            ]
+          }
+        }
       ]
     },
     {
-      "id": "else", "title": "Anything else?",
+      "id": "else",
+      "title": "Anything else?",
       "fields": [
-        { "id": "notes", "type": "textarea", "label": "Anything we should know before your move?", "short": "Notes", "maxLength": 2000 }
+        {
+          "id": "notes",
+          "type": "textarea",
+          "label": "Anything we should know before your migration?",
+          "short": "Notes",
+          "maxLength": 2000
+        }
       ]
     }
   ],
   "done": {
     "heading": "You're all set",
     "text": {
-      "default": "{organization} is set to move to yellow. in {month}. We'll switch you over after hours at the end of your chosen week and email you the exact date ahead of time.",
+      "default": "{organization} is set to migrate to yellow. in {month}. We'll migrate you after hours at the end of your chosen week and email you the exact date ahead of time.",
       "variants": [
-        { "when": { "match": "all", "conds": [{ "field": "path", "op": "is", "value": "session" }] },
-          "text": "{organization} is set for a live session in {month}. Your switch happens during the call. If you haven't booked a time yet, do that now." }
+        {
+          "when": {
+            "match": "all",
+            "conds": [
+              {
+                "field": "path",
+                "op": "is",
+                "value": "session"
+              }
+            ]
+          },
+          "text": "{organization} is set for a live session in {month}. Your migration happens during the call. If you haven't booked a time yet, do that now."
+        }
       ]
     },
     "showSummary": true,
-    "summaryFields": ["path", "month", "weeks", "lastDay", "name", "email"],
-    "link": { "enabled": true, "label": "Book your session time", "url": "https://calendar.app.google/u1G4KGpPYxNASxYj9",
-      "showIf": { "match": "all", "conds": [{ "field": "path", "op": "is", "value": "session" }] } },
+    "summaryFields": [
+      "path",
+      "month",
+      "weeks",
+      "lastDay",
+      "name",
+      "email"
+    ],
+    "link": {
+      "enabled": true,
+      "label": "Book your session time",
+      "url": "https://calendar.app.google/u1G4KGpPYxNASxYj9",
+      "showIf": {
+        "match": "all",
+        "conds": [
+          {
+            "field": "path",
+            "op": "is",
+            "value": "session"
+          }
+        ]
+      }
+    },
     "footer": "We emailed you a copy. To change anything later, open the same link from your email."
   },
   "emails": {
     "confirmation": {
       "enabled": true,
       "toField": "email",
-      "subject": "Your move to yellow. is set for {month}",
+      "subject": "Your migration to yellow. is set for {month}",
       "body": {
-        "default": "Hi {name},\n\nThanks for letting us know. {organization} is set to move to yellow. in {month}.\n\nWe'll switch your district over after hours at the end of your chosen week, so you start the next week in yellow. We'll email you the exact date ahead of time, along with help articles and videos.\n\nNeed to change anything? Use the same link from your email to update your answers.\n\nThanks,\nThe UniteGPS team",
+        "default": "Hi {name},\n\nThanks for letting us know. {organization} is set to migrate to yellow. in {month}.\n\nWe'll migrate your district after hours at the end of your chosen week, so you start the next week in yellow. We'll email you the exact date ahead of time, along with help articles and videos.\n\nNeed to change anything? Use the same link from your email to update your answers.\n\nThanks,\nThe UniteGPS team",
         "variants": [
-          { "when": { "match": "all", "conds": [{ "field": "path", "op": "is", "value": "session" }] },
-            "text": "Hi {name},\n\nThanks for letting us know. {organization} is set for a live session in {month}.\n\nYour switch happens during your live session. If you haven't booked yet, pick a time in {month}:\nhttps://calendar.app.google/u1G4KGpPYxNASxYj9\n\nNeed to change anything? Use the same link from your email to update your answers.\n\nThanks,\nThe UniteGPS team" }
+          {
+            "when": {
+              "match": "all",
+              "conds": [
+                {
+                  "field": "path",
+                  "op": "is",
+                  "value": "session"
+                }
+              ]
+            },
+            "text": "Hi {name},\n\nThanks for letting us know. {organization} is set for a live session in {month}.\n\nYour migration happens during your live session. If you haven't booked yet, pick a time in {month}:\nhttps://calendar.app.google/u1G4KGpPYxNASxYj9\n\nNeed to change anything? Use the same link from your email to update your answers.\n\nThanks,\nThe UniteGPS team"
+          }
         ]
       },
       "includeSummary": false,
@@ -133,7 +461,13 @@
     }
   },
   "messages": {
-    "closed": { "heading": "Sign-ups aren't open yet", "text": "Check back soon, or reply to the email we sent you with any questions." },
-    "invalid": { "heading": "We couldn't find your link", "text": "Please use the link from your email. If it still doesn't work, contact us at support@unitegps.com." }
+    "closed": {
+      "heading": "Sign-ups aren't open yet",
+      "text": "Check back soon, or reply to the email we sent you with any questions."
+    },
+    "invalid": {
+      "heading": "We couldn't find your link",
+      "text": "Please use the link from your email. If it still doesn't work, contact us at support@unitegps.com."
+    }
   }
 }

@@ -26,8 +26,8 @@ const SUGGESTED: Record<'invite' | 'reminder' | 'fyi', { subject: string; body: 
     body: 'Hi {name},\n\nWe need a few details from {organization}. The form takes about 5 minutes:\n\n{link}\n\nPlease fill it out by {deadline}. This link is just for {organization}, so please keep it within your team.\n\n{cc_line}\n\nLet me know if you have any questions.\n\nThanks,\n{sender}',
   },
   fyi: {
-    subject: 'Heads up: {organization} is moving to yellow.',
-    body: 'Hi {cc_name},\n\nCrosswalk is becoming yellow., and we\'re moving every district over to the new app. I wanted to give you a heads up.\n\nI\'ve sent {name} a short form to pick when {organization} makes the switch and how your team would like to get started. There\'s nothing you need to do right now. You\'ll be included when we get your team set up.\n\nPlease let me know if you have any questions.\n\nThanks,\n{sender}',
+    subject: 'Heads up: {organization} is migrating to yellow.',
+    body: 'Hi {cc_name},\n\nCrosswalk is becoming yellow., and we\'re migrating every district to the new app. I wanted to give you a heads up.\n\nI\'ve sent {name} a short form to pick when {organization} migrates and how your team would like to get started. There\'s nothing you need to do right now. You\'ll be included when we get your team set up.\n\nPlease let me know if you have any questions.\n\nThanks,\n{sender}',
   },
   reminder: {
     subject: 'Reminder: {title}',

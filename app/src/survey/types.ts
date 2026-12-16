@@ -24,6 +24,8 @@ export interface Option {
   /** Choice tiles only. */
   description?: string;
   icon?: string;
+  /** A shorter name for admin screens (Responses page, hover cards), e.g. "Live session". */
+  short?: string;
 }
 
 export interface Field {
@@ -85,6 +87,11 @@ export interface OutreachEmail { subject: string; body: string }
 export interface Survey {
   /** Stable id (letters, numbers, dashes). Set once when the survey is created. */
   id: string;
+  /**
+   * What the Responses page and Recipients hover card show for each answer: field ids, or { label, fields } to
+   * join several into one line. Leave out to show every question. The Sheet always has everything.
+   */
+  responseView?: Array<string | { label: string; fields: string[] }>;
   title: string;
   status: 'draft' | 'open' | 'closed';
   /** Wordmark at the top; the last character is drawn in the accent color. */

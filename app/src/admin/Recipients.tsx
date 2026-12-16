@@ -6,9 +6,9 @@ import { StatusPill } from './AdminApp';
 import { pageCache, type PageData } from './pageCache';
 import { SendDialog, sendPlan, type SendKind } from './SendDialog';
 import { parseCc } from '../survey/core.js';
+import { Peek, PerPage, ResponseCard, summarizer, usePerPage, type Summary } from './responseView';
 import { CopyButton, copyText, Pagination, PlusIcon, RowMenu, ShowingLine, toast, useConfirm, Chip } from '../components/ui';
 
-const PER_PAGE = 25;
 
 type Row = Pick<RecipientRow, 'token' | 'organization' | 'name' | 'email'> & Partial<RecipientRow> & { key: string; cc: string };
 let n = 0;
@@ -46,6 +46,8 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const [filter, setFilter] = useState('');
   const [page, setPage] = useState(1);
   const [sending, setSending] = useState<SendKind | null>(null);
+  const [answers, setAnswers] = useState<Map<string, Summary>>(new Map());
+  const [per, setPer] = usePerPage('recipients', 25);
   const [fullRows, setFullRows] = useState<RecipientRow[]>([]);
   const confirmDel = useConfirm();
   const dirtyRef = useRef(false);
@@ -53,19 +55,24 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const load = (r: RecipientRow[]) => {
     setFullRows(r);
     pageCache.patch('rec:' + id, { rows: r });
-    const rs = r.map((x) => ({ ...x, cc: x.cc || '', key: x.token }));
+    // Rows without a link yet have no token, so they need their own key.
+    const rs = r.map((x, i) => ({ ...x, cc: x.cc || '', key: x.token || 'row' + i + '-' + n++ }));
     setRows(rs); setSavedJson(JSON.stringify(rs.map(strip)));
   };
   useEffect(() => {
     const k = 'rec:' + id;
     const apply = (d: PageData) => {
       load(d.rows || []); setSurvey(d.survey || null);
+      if (d.table) {
+        const sum = summarizer(d.survey || null, d.table);
+        setAnswers(new Map(d.table.rows.map((r) => { const x = sum(r); return [x.token, x] as [string, Summary]; }).filter(([t]) => t)));
+      }
       setInfo(d.surveys?.find((s) => s.id === id) || null);
       if (d.surveys) ctx.setList(d.surveys);
     };
     const cached = pageCache.get(k);
     if (cached) apply(cached);
-    ctx.call<PageData>('page', { id, parts: ['recipients', 'survey', 'list'] })
+    ctx.call<PageData>('page', { id, parts: ['recipients', 'survey', 'responses', 'list'] })
       .then((d) => { pageCache.set(k, d); if (!dirtyRef.current) apply(d); })
       .catch((e) => { if (!cached) setMessage({ kind: 'error', text: e.message }); });
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -111,9 +118,10 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const q = filter.trim().toLowerCase();
   const shown = q ? rows.filter((r) => [r.organization, r.name, r.email, r.cc].some((x) => x.toLowerCase().includes(q))) : rows;
   const submitted = rows.filter((r) => r.status === 'Submitted').length;
-  const pages = Math.max(1, Math.ceil(shown.length / PER_PAGE));
+  const size = per || shown.length || 1;
+  const pages = Math.max(1, Math.ceil(shown.length / size));
   const cur = Math.min(page, pages);
-  const slice = shown.slice((cur - 1) * PER_PAGE, cur * PER_PAGE);
+  const slice = shown.slice((cur - 1) * size, cur * size);
 
   return (
     <main className="admin-main wide">
@@ -152,9 +160,10 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
         </div>
       </details>
 
-      <ShowingLine from={shown.length ? (cur - 1) * PER_PAGE + 1 : 0} to={(cur - 1) * PER_PAGE + slice.length} total={shown.length} noun={['person', 'people']}>
+      <ShowingLine from={shown.length ? (cur - 1) * size + 1 : 0} to={(cur - 1) * size + slice.length} total={shown.length} noun={['person', 'people']}>
         <span className="spacer" />
         {rows.length > 8 && <input className="filter" type="search" placeholder="Filter by name, email or organization" aria-label="Filter" value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }} />}
+        <PerPage value={per} onChange={(v) => { setPer(v); setPage(1); }} />
       </ShowingLine>
 
       <div className="table-wrap">
@@ -168,10 +177,12 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
                 <td><input value={r.email} onChange={(e) => upd(r.key, { email: e.target.value })} aria-label="Email" className={r.email && !EMAIL_RE.test(r.email) ? 'bad' : ''} /></td>
                 <td><input value={r.cc} onChange={(e) => upd(r.key, { cc: e.target.value })} aria-label="CC" placeholder="Name <email>; …"
                   className={parseCc(r.cc).bad.length ? 'bad' : ''} title={r.fyi ? `FYI sent ${r.fyi}` : r.cc} /></td>
-                <td>{r.status === 'Submitted' ? <Chip tone="success">Answered</Chip>
-                  : r.reminded ? <Chip tone="warning" title={`Invited ${r.invited}. Reminded ${r.reminded}.`}>Reminded</Chip>
-                  : r.invited ? <Chip tone="info" title={`Invited ${r.invited}`}>Invited</Chip>
-                  : r.token ? <Chip title="Has a link, no invite sent yet">Not sent</Chip> : <Chip tone="info">New</Chip>}</td>
+                <td><Peek label={`${r.organization || r.name}: status details`} content={
+                  r.status === 'Submitted' && answers.get(r.token) ? <ResponseCard s={answers.get(r.token)!} compact /> : <StatusCard r={r} />
+                }>{r.status === 'Submitted' ? <Chip tone="success">Answered</Chip>
+                  : r.reminded ? <Chip tone="warning">Reminded</Chip>
+                  : r.invited ? <Chip tone="info">Invited</Chip>
+                  : r.token ? <Chip>Not sent</Chip> : <Chip tone="info">No link yet</Chip>}</Peek></td>
                 <td>{r.link ? <CopyButton value={r.link} text="Copy link" what={`link for ${r.organization || r.name}`} /> : <span className="hint cell-hint">After saving</span>}</td>
                 <td className="cell-menu"><RowMenu label={`Actions for ${r.organization || r.name || 'this row'}`} items={[
                   ...(r.link ? [{ label: 'Open their link', onClick: () => window.open(r.link, '_blank', 'noopener') }] : []),
@@ -184,7 +195,7 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
         {shown.length === 0 && <div className="empty-state inset">{rows.length ? <><strong>No matches</strong><span>Nobody matches "{filter}".</span></> : <><strong>No recipients yet</strong><span>Paste rows from a spreadsheet, or add people one at a time.</span></>}</div>}
       </div>
       <div className="table-foot">
-        <button className="btn soft small" type="button" onClick={() => { setRows([...rows, blank()]); setFilter(''); setPage(Math.ceil((rows.length + 1) / PER_PAGE)); }}><PlusIcon />Add person</button>
+        <button className="btn soft small" type="button" onClick={() => { setRows([...rows, blank()]); setFilter(''); setPage(per ? Math.ceil((rows.length + 1) / per) : 1); }}><PlusIcon />Add person</button>
         <span className="spacer" />
         <Pagination page={cur} pages={pages} onPage={setPage} />
       </div>
@@ -193,5 +204,21 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
         <SendDialog ctx={ctx} survey={survey} rows={fullRows} kind={sending} onClose={() => setSending(null)} onRows={(r) => load(r)} />
       )}
     </main>
+  );
+}
+
+/** Hover card for someone who hasn't answered: where they are in the outreach. */
+function StatusCard({ r }: { r: Row }) {
+  const cc = parseCc(r.cc).list;
+  const lines: Array<[string, string]> = [
+    ['Invited', r.invited || (r.token ? 'Not yet' : 'No link yet. Save the list to make one.')],
+    ...(r.reminded ? [['Reminded', r.reminded] as [string, string]] : []),
+    ...(cc.length ? [['CC (FYI)', cc.map((p) => p.name || p.email).join(', ') + (r.fyi ? ` · sent ${r.fyi}` : '')] as [string, string]] : []),
+  ];
+  return (
+    <div className="resp-card compact">
+      <div className="resp-head"><strong>{r.organization || r.name}</strong><span className="hint">No answer yet</span></div>
+      <dl className="resp-facts">{lines.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+    </div>
   );
 }

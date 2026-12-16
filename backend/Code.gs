@@ -1322,11 +1322,23 @@ function tidyEmail(text) {
 /* ---------- Starter survey: the yellow. sign-up (from app/src/surveys/yellowSignup.json) ---------- */
 var STARTER_SURVEY = {
   "id": "yellow-signup",
+  "responseView": [
+    "name",
+    "path",
+    {
+      "label": "Migration",
+      "fields": [
+        "month",
+        "weeks"
+      ]
+    },
+    "notes"
+  ],
   "title": "yellow. transition sign-up",
   "status": "open",
   "brand": "yellow.",
-  "heading": "Pick your move to yellow.",
-  "intro": "yellow. is the new version of Crosswalk. Your logins and data move with you. Choose the month that works best for **{organization}**, and tell us whether you'd like a live session with our team. Please submit by {deadline}. Every district moves by the end of June.",
+  "heading": "Plan your migration to yellow.",
+  "intro": "yellow. is the new version of Crosswalk. Your logins and data move with you. Choose the month that works best for **{organization}**, and tell us whether you'd like a live session with our team. Please submit by {deadline}. Every district migrates by the end of June.",
   "orgLabel": "District",
   "deadline": "2027-04-01",
   "countdown": true,
@@ -1460,9 +1472,9 @@ var STARTER_SURVEY = {
     },
     {
       "id": "move",
-      "title": "How you'd like to move",
+      "title": "How you'd like to migrate",
       "numbered": true,
-      "progressLabel": "Your move",
+      "progressLabel": "Your migration",
       "fields": [
         {
           "id": "path",
@@ -1470,19 +1482,21 @@ var STARTER_SURVEY = {
           "label": "Choose one",
           "short": "Path",
           "required": true,
-          "requiredMessage": "Please choose how you'd like to move.",
+          "requiredMessage": "Please choose how you'd like to migrate.",
           "options": [
             {
               "value": "self",
-              "label": "Switch us over on a set date",
+              "label": "Migrate us on a set date",
+              "short": "Set date",
               "icon": "calendar",
-              "description": "We move your district after hours at the end of your chosen week. You start the next week in yellow., with help articles and videos to get going."
+              "description": "We migrate your district after hours at the end of your chosen week. You start the next week in yellow., with help articles and videos to get going."
             },
             {
               "value": "session",
               "label": "A live session with our team",
+              "short": "Live session",
               "icon": "video",
-              "description": "We switch you over during the call and walk you through yellow. together."
+              "description": "We migrate you during the call and walk you through yellow. together."
             }
           ]
         }
@@ -1506,7 +1520,7 @@ var STARTER_SURVEY = {
         {
           "id": "timing_self",
           "type": "note",
-          "label": "We'll switch you over after hours at the end of your chosen week and email you the exact date ahead of time.",
+          "label": "We'll migrate you after hours at the end of your chosen week and email you the exact date ahead of time.",
           "showIf": {
             "match": "all",
             "conds": [
@@ -1521,7 +1535,7 @@ var STARTER_SURVEY = {
         {
           "id": "timing_session",
           "type": "note",
-          "label": "Your switch happens during your session, so your session date is your move date. Pick a month here, then book a time in that month.",
+          "label": "Your migration happens during your session, so your session date is your migration date. Pick a month here, then book a time in that month.",
           "showIf": {
             "match": "all",
             "conds": [
@@ -1682,7 +1696,7 @@ var STARTER_SURVEY = {
         {
           "id": "notes",
           "type": "textarea",
-          "label": "Anything we should know before your move?",
+          "label": "Anything we should know before your migration?",
           "short": "Notes",
           "maxLength": 2000
         }
@@ -1692,7 +1706,7 @@ var STARTER_SURVEY = {
   "done": {
     "heading": "You're all set",
     "text": {
-      "default": "{organization} is set to move to yellow. in {month}. We'll switch you over after hours at the end of your chosen week and email you the exact date ahead of time.",
+      "default": "{organization} is set to migrate to yellow. in {month}. We'll migrate you after hours at the end of your chosen week and email you the exact date ahead of time.",
       "variants": [
         {
           "when": {
@@ -1705,7 +1719,7 @@ var STARTER_SURVEY = {
               }
             ]
           },
-          "text": "{organization} is set for a live session in {month}. Your switch happens during the call. If you haven't booked a time yet, do that now."
+          "text": "{organization} is set for a live session in {month}. Your migration happens during the call. If you haven't booked a time yet, do that now."
         }
       ]
     },
@@ -1739,9 +1753,9 @@ var STARTER_SURVEY = {
     "confirmation": {
       "enabled": true,
       "toField": "email",
-      "subject": "Your move to yellow. is set for {month}",
+      "subject": "Your migration to yellow. is set for {month}",
       "body": {
-        "default": "Hi {name},\n\nThanks for letting us know. {organization} is set to move to yellow. in {month}.\n\nWe'll switch your district over after hours at the end of your chosen week, so you start the next week in yellow. We'll email you the exact date ahead of time, along with help articles and videos.\n\nNeed to change anything? Use the same link from your email to update your answers.\n\nThanks,\nThe UniteGPS team",
+        "default": "Hi {name},\n\nThanks for letting us know. {organization} is set to migrate to yellow. in {month}.\n\nWe'll migrate your district after hours at the end of your chosen week, so you start the next week in yellow. We'll email you the exact date ahead of time, along with help articles and videos.\n\nNeed to change anything? Use the same link from your email to update your answers.\n\nThanks,\nThe UniteGPS team",
         "variants": [
           {
             "when": {
@@ -1754,7 +1768,7 @@ var STARTER_SURVEY = {
                 }
               ]
             },
-            "text": "Hi {name},\n\nThanks for letting us know. {organization} is set for a live session in {month}.\n\nYour switch happens during your live session. If you haven't booked yet, pick a time in {month}:\nhttps://calendar.app.google/u1G4KGpPYxNASxYj9\n\nNeed to change anything? Use the same link from your email to update your answers.\n\nThanks,\nThe UniteGPS team"
+            "text": "Hi {name},\n\nThanks for letting us know. {organization} is set for a live session in {month}.\n\nYour migration happens during your live session. If you haven't booked yet, pick a time in {month}:\nhttps://calendar.app.google/u1G4KGpPYxNASxYj9\n\nNeed to change anything? Use the same link from your email to update your answers.\n\nThanks,\nThe UniteGPS team"
           }
         ]
       },
