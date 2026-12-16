@@ -54,7 +54,7 @@ export interface SurveySummary {
   recipients: number; responses: number;
   recipientsTab: string; responsesTab: string; recipientsGid: number; responsesGid: number;
 }
-export interface RecipientRow { token: string; organization: string; name: string; email: string; link: string; status: string; submitted: string; invited?: string; reminded?: string }
+export interface RecipientRow { token: string; organization: string; name: string; email: string; link: string; status: string; submitted: string; invited?: string; reminded?: string; cc?: string; fyi?: string }
 export interface AdminError { ok: false; error: string }
 
 export class AuthError extends Error {}

@@ -20,10 +20,14 @@ const DEFAULT_EMAILS: EmailSettings = {
 };
 
 /** Starting points for the outreach emails. Nothing is filled in until someone picks one. */
-const SUGGESTED: Record<'invite' | 'reminder', { subject: string; body: string }> = {
+const SUGGESTED: Record<'invite' | 'reminder' | 'fyi', { subject: string; body: string }> = {
   invite: {
     subject: '{title}: a quick form for {organization}',
-    body: 'Hi {name},\n\nWe need a few details from {organization}. The form takes about 5 minutes:\n\n{link}\n\nPlease fill it out by {deadline}. This link is just for {organization}, so please keep it within your team.\n\nLet me know if you have any questions.\n\nThanks,\n{sender}',
+    body: 'Hi {name},\n\nWe need a few details from {organization}. The form takes about 5 minutes:\n\n{link}\n\nPlease fill it out by {deadline}. This link is just for {organization}, so please keep it within your team.\n\n{cc_line}\n\nLet me know if you have any questions.\n\nThanks,\n{sender}',
+  },
+  fyi: {
+    subject: 'Heads up: {organization} is moving to yellow.',
+    body: 'Hi {cc_name},\n\nCrosswalk is becoming yellow., and we\'re moving every district over to the new app. I wanted to give you a heads up.\n\nI\'ve sent {name} a short form to pick when {organization} makes the switch and how your team would like to get started. There\'s nothing you need to do right now. You\'ll be included when we get your team set up.\n\nPlease let me know if you have any questions.\n\nThanks,\n{sender}',
   },
   reminder: {
     subject: 'Reminder: {title}',
@@ -224,7 +228,9 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                     {em ? <>
                       <TextIn label="Subject" value={em.subject} onChange={(v) => setEmails({ [kind]: { ...em, subject: v } })} />
                       <TextIn label="Body" multiline value={em.body} onChange={(v) => setEmails({ [kind]: { ...em, body: v } })}
-                        hint="Plain text. {link} is required. Also: {name}, {organization}, {deadline}, {title}, and {sender} (the From name you pick when sending)." />
+                        hint={kind === 'invite'
+                          ? 'Plain text. {link} is required. Also: {name}, {organization}, {deadline}, {title}, {sender} (the From name you pick when sending), and {cc_line}, which becomes "I\'ve also let Laura and Neil know this is coming." when the row has CCs and disappears when it doesn\'t.'
+                          : 'Plain text. {link} is required. Also: {name}, {organization}, {deadline}, {title}, and {sender} (the From name you pick when sending).'} />
                       {!em.body.includes('{link}') && <p className="field-msg">Add {'{link}'} so people get their link.</p>}
                     </> : (
                       <button className="btn soft small" type="button" onClick={() => setEmails({ [kind]: { ...SUGGESTED[kind] } })}>Start from a suggested {kind} email</button>
@@ -232,6 +238,18 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                   </div>
                 );
               })}
+              <div className="card">
+                <h3>FYI email to CCs</h3>
+                <p className="hint">Goes to each person in a row's CC column, right after that row's invite goes out. Each CC gets their own email, with no link.</p>
+                {emails.fyi ? <>
+                  <TextIn label="Subject" value={emails.fyi.subject} onChange={(v) => setEmails({ fyi: { ...emails.fyi!, subject: v } })} />
+                  <TextIn label="Body" multiline value={emails.fyi.body} onChange={(v) => setEmails({ fyi: { ...emails.fyi!, body: v } })}
+                    hint="Plain text. {cc_name} is the CC's first name. {name} is the main contact who got the link. Also: {organization}, {deadline}, {title}, {sender}." />
+                  {(emails.fyi.subject + emails.fyi.body).includes('{link}') && <p className="field-msg">Take {'{link}'} out. Only the main contact gets the link.</p>}
+                </> : (
+                  <button className="btn soft small" type="button" onClick={() => setEmails({ fyi: { ...SUGGESTED.fyi } })}>Start from a suggested FYI email</button>
+                )}
+              </div>
               <div className="card">
                 <h3>To your team</h3>
                 <Check label="Email us each time someone answers" checked={emails.notification.enabled} onChange={(v) => setEmails({ notification: { ...emails.notification, enabled: v } })} />

@@ -59,5 +59,16 @@ Safety checks, all enforced by the backend:
 - One send is capped at `MAX_PER_SEND` (default 50). Sends are never retried automatically.
 - Every email is logged in the **Send log** tab.
 
+### CCs (FYI emails)
+
+A recipient row can have CCs: other people at the organization who should know it's coming but shouldn't get the link. Put them in the **CC** column as `Name <email>; Name <email>` (or paste them as a fourth column).
+
+- When a row's invite goes out, each CC gets their own **FYI email** right after it (Edit survey > Emails > FYI email to CCs). It can't contain `{link}`. `{cc_name}` is the CC's first name; `{name}` is the main contact.
+- In the invite, `{cc_line}` becomes "I've also let Laura and Neil know this is coming." and disappears for rows with no CCs. `{cc_names}` is just the names.
+- CCs are only emailed if that row's invite actually went out. The test email includes a test FYI, and changing the FYI needs a new test.
+- `MAX_PER_SEND` counts the FYIs.
+- **Send missing FYIs** shows up when an invited row's FYIs didn't all go out (a failure, or CCs added later). It re-sends to every CC on that row. Reminders never go to CCs.
+- **FYI sent at** in the Recipients tab records when a row's FYIs all went out.
+
 From: the account that runs the Sheet, or any verified Gmail "Send mail as" alias on it. Sending needs Gmail permission:
 run **Survey tool > Set up** once after this update and approve.

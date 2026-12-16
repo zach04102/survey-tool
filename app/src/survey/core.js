@@ -254,3 +254,49 @@ export function progressFields(section) {
 export function slugify(text) {
   return String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'survey';
 }
+
+// ---------- CC (FYI) people ----------
+// Stored in one cell as "Name <email>; Name <email>". Bare emails work too.
+
+/** People from a CC cell. Anything without a valid email is returned in `bad`. */
+export function parseCc(text) {
+  var list = [], bad = [];
+  String(text || '').split(/[;\n]+/).forEach(function (part) {
+    var p = part.trim();
+    if (!p) return;
+    var m = p.match(/^(.*?)<\s*([^<>\s]+)\s*>$/);
+    var name = m ? m[1].replace(/["']/g, '').trim() : '';
+    var email = (m ? m[2] : p).trim();
+    if (!m && p.indexOf(' ') !== -1) { var bits = p.split(/\s+/); email = bits.pop(); name = bits.join(' '); }
+    name = name.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim(); // "Pete (Superintendent)" -> "Pete"
+    if (EMAIL_RE.test(email)) list.push({ name: name, email: email });
+    else bad.push(p);
+  });
+  return { list: list, bad: bad };
+}
+
+export function formatCc(list) {
+  return (list || []).map(function (p) { return p.name ? p.name + ' <' + p.email + '>' : p.email; }).join('; ');
+}
+
+/** "A", "A and B", "A, B, and C". */
+export function joinNames(names) {
+  var n = (names || []).filter(Boolean);
+  if (n.length < 3) return n.join(' and ');
+  return n.slice(0, -1).join(', ') + ', and ' + n[n.length - 1];
+}
+
+/** Values for the invite ({cc_names}, {cc_line}) and the FYI ({cc_name}, the CC's first name). */
+export function ccVars(list, person) {
+  var names = (list || []).map(function (p) { return p.name || p.email; });
+  return {
+    cc_names: joinNames(names),
+    cc_line: names.length ? "I've also let " + joinNames(names) + ' know this is coming.' : '',
+    cc_name: person ? (String(person.name || '').split(/\s+/)[0] || 'there') : ''
+  };
+}
+
+/** Templates can leave an empty line behind when {cc_line} is blank. */
+export function tidyEmail(text) {
+  return String(text || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}

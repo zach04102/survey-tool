@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, type RecipientRow } from '../api';
 import type { Survey } from '../survey/types';
-import { EMAIL_RE, fillTemplate, templateVars } from '../survey/core.js';
+import { EMAIL_RE, ccVars, fillTemplate, parseCc, templateVars, tidyEmail } from '../survey/core.js';
 import type { AdminCtx } from './AdminApp';
 import { toast } from '../components/ui';
 
-export type SendKind = 'invite' | 'reminder';
+export type SendKind = 'invite' | 'reminder' | 'fyi';
 
 interface Senders {
   me: { email: string; name: string; google: boolean };
@@ -26,6 +26,9 @@ export function sendPlan(rows: RecipientRow[], kind: SendKind, gapDays = 3) {
     if (!r.token || !r.link) why = 'No link yet';
     else if (!EMAIL_RE.test(r.email)) why = 'No email';
     else if (r.status === 'Submitted') why = 'Already answered';
+    else if (kind === 'fyi' && !r.invited) why = 'Not invited yet';
+    else if (kind === 'fyi' && !parseCc(r.cc || '').list.length) why = 'No CCs';
+    else if (kind === 'fyi' && r.fyi) why = 'FYI already sent';
     else if (kind === 'invite' && r.invited) why = 'Already invited';
     else if (kind === 'reminder' && !r.invited) why = 'Not invited yet';
     else if (kind === 'reminder' && r.reminded && Date.now() - new Date(r.reminded).getTime() < gapDays * 864e5) why = `Reminded in the last ${gapDays} days`;
@@ -47,11 +50,12 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState<'' | 'test' | 'send'>('');
   const [message, setMessage] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
-  const [result, setResult] = useState<{ sent: number; failed: Array<{ organization: string; email: string; error: string }> } | null>(null);
+  const [result, setResult] = useState<{ sent: number; fyiSent: number; failed: Array<{ organization: string; email: string; error: string; fyi?: boolean }> } | null>(null);
   const box = useRef<HTMLDivElement>(null);
 
-  const what = kind === 'invite' ? 'invite' : 'reminder';
+  const what = kind === 'fyi' ? 'FYI' : kind;
   const tpl = survey.emails?.[kind];
+  const fyiTpl = kind === 'invite' ? survey.emails?.fyi : undefined;
 
   useEffect(() => {
     ctx.call<Senders & { ok: true }>('senders').then((s) => {
@@ -75,21 +79,36 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
 
   const plan = useMemo(() => sendPlan(rows, kind, snd?.reminderGapDays), [rows, kind, snd]);
   const n = plan.go.length;
-  const sig = JSON.stringify([from, fromName.trim(), replyTo.trim(), tpl?.subject, tpl?.body]);
+  const ccCount = (r: RecipientRow) => parseCc(r.cc || '').list.length;
+  const withCc = plan.go.filter((r) => ccCount(r) > 0);
+  const fyiCount = kind === 'reminder' ? 0 : withCc.reduce((t, r) => t + ccCount(r), 0);
+  const total = kind === 'fyi' ? fyiCount : n + (kind === 'invite' ? fyiCount : 0);
+  const sig = JSON.stringify([from, fromName.trim(), replyTo.trim(), tpl?.subject, tpl?.body, fyiTpl?.subject, fyiTpl?.body]);
   const tested = testedSig === sig;
 
-  const sample = plan.go[0] || rows.find((r) => r.link);
-  const fill = (t: string) => sample ? fillTemplate(t, survey, {}, { ...templateVars(survey, sample), link: sample.link, title: survey.title, sender: fromName.trim() }) : t;
+  const sample = withCc[0] || plan.go[0] || rows.find((r) => r.link);
+  const sampleCc = sample ? parseCc(sample.cc || '').list : [];
+  const fill = (t: string, cc?: { name: string; email: string }) => sample
+    ? tidyEmail(fillTemplate(t, survey, {}, { ...templateVars(survey, sample), link: cc ? '' : sample.link, title: survey.title, sender: fromName.trim(), ...ccVars(sampleCc, cc || null) }))
+    : t;
+  const people = (k: number) => `${k} ${k === 1 ? 'person' : 'people'}`;
 
   const blockers: string[] = [];
   if (snd && !snd.me.google) blockers.push('Sign in with Google to send email. The admin key can\'t send.');
   if (snd?.error) blockers.push(snd.error);
   if (snd && !snd.sendingEnabled) blockers.push('Sending is turned off. When you\'re ready, set SENDING_ENABLED to TRUE in the Sheet\'s Settings tab, then reopen this window. Set it back to FALSE when you\'re done.');
   if (survey.status !== 'open') blockers.push('The survey isn\'t open, so links won\'t work yet. Open it in Edit survey first.');
+  const tplOk = kind === 'fyi'
+    ? !!tpl?.subject?.trim() && !!tpl?.body?.trim() && !(tpl.subject + tpl.body).includes('{link}')
+    : !!tpl?.subject?.trim() && !!tpl?.body?.includes('{link}');
   if (!tpl?.subject?.trim() || !tpl?.body?.trim()) blockers.push(`Write the ${what} email first: Edit survey > Emails.`);
-  else if (!tpl.body.includes('{link}')) blockers.push(`The ${what} email needs {link} in it.`);
-  if (snd && n > snd.maxPerSend) blockers.push(`That's ${n} emails. One send is limited to ${snd.maxPerSend} (MAX_PER_SEND in Settings).`);
-  const canTest = !!snd && !snd.error && snd.me.google && !!from && !!tpl?.body?.includes('{link}') && !busy;
+  else if (kind === 'fyi' && (tpl.subject + tpl.body).includes('{link}')) blockers.push('Take {link} out of the FYI email. Only the main contact gets the link.');
+  else if (kind !== 'fyi' && !tpl.body.includes('{link}')) blockers.push(`The ${what} email needs {link} in it.`);
+  const fyiOk = !fyiTpl ? withCc.length === 0 : !!fyiTpl.subject?.trim() && !!fyiTpl.body?.trim() && !(fyiTpl.subject + fyiTpl.body).includes('{link}');
+  if (kind === 'invite' && withCc.length && !fyiTpl) blockers.push(`${withCc.length} ${withCc.length === 1 ? 'district has' : 'districts have'} CCs. Write the FYI email first: Edit survey > Emails.`);
+  else if (kind === 'invite' && fyiTpl && !fyiOk) blockers.push('Check the FYI email: it needs a subject and body, and no {link}.');
+  if (snd && total > snd.maxPerSend) blockers.push(`That's ${total} emails${total !== n ? ' counting the FYIs' : ''}. One send is limited to ${snd.maxPerSend} (MAX_PER_SEND in Settings).`);
+  const canTest = !!snd && !snd.error && snd.me.google && !!from && tplOk && (kind !== 'invite' || fyiOk) && !busy;
   const canSend = !!snd && blockers.length === 0 && n > 0 && tested && typed.trim() === String(n) && !busy;
 
   const senderBody = () => ({ id: survey.id, kind, from, fromName: fromName.trim(), replyTo: replyTo.trim() });
@@ -98,11 +117,11 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
   const sendTest = async () => {
     setBusy('test'); setMessage(null);
     try {
-      const r = await ctx.call<{ to: string }>('sendTest', senderBody());
+      const r = await ctx.call<{ to: string; fyi?: boolean }>('sendTest', senderBody());
       setTestedSig(sig);
       setTestedAt(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
       remember();
-      toast(`Test sent to ${r.to}.`);
+      toast(kind === 'invite' && r.fyi ? `Test invite and FYI sent to ${r.to}.` : `Test sent to ${r.to}.`);
     } catch (e) { setMessage({ kind: 'error', text: (e as Error).message }); }
     setBusy('');
   };
@@ -110,11 +129,11 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
   const send = async () => {
     setBusy('send'); setMessage(null);
     try {
-      const r = await ctx.call<{ sent: number; failed: Array<{ organization: string; email: string; error: string }>; rows: RecipientRow[] }>('send',
+      const r = await ctx.call<{ sent: number; fyiSent: number; failed: Array<{ organization: string; email: string; error: string; fyi?: boolean }>; rows: RecipientRow[] }>('send',
         { ...senderBody(), tokens: plan.go.map((x) => x.token), confirm: Number(typed.trim()) });
       onRows(r.rows);
-      setResult({ sent: r.sent, failed: r.failed });
-      toast(`Sent ${r.sent} ${what}${r.sent === 1 ? '' : 's'}.`, r.failed.length ? 'error' : 'success');
+      setResult({ sent: r.sent, fyiSent: r.fyiSent || 0, failed: r.failed });
+      toast(kind === 'fyi' ? `Sent ${r.fyiSent} FYI${r.fyiSent === 1 ? '' : 's'}.` : `Sent ${r.sent} ${what}${r.sent === 1 ? '' : 's'}${r.fyiSent ? ` and ${r.fyiSent} FYI${r.fyiSent === 1 ? '' : 's'}` : ''}.`, r.failed.length ? 'error' : 'success');
     } catch (e) {
       if (e instanceof ApiError && e.code === 'test') setTestedSig('');
       setTyped('');
@@ -126,16 +145,22 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
   return (
     <div className="modal-back" onClick={() => { if (!busy) onClose(); }}>
       <div className="card modal send-dialog" role="dialog" aria-modal="true" aria-labelledby="send-title" ref={box} onClick={(e) => e.stopPropagation()}>
-        <h2 id="send-title">{kind === 'invite' ? 'Send invites' : 'Send reminders'}</h2>
+        <h2 id="send-title">{kind === 'invite' ? 'Send invites' : kind === 'fyi' ? 'Send missing FYIs' : 'Send reminders'}</h2>
 
         {result ? <>
           <div className="notice info" role="status">
-            Sent to {result.sent} {result.sent === 1 ? 'person' : 'people'}. Each is logged in the Sheet's Send log tab.
+            {kind === 'fyi' ? `Sent ${result.fyiSent} FYI${result.fyiSent === 1 ? '' : 's'}.` : `Sent to ${people(result.sent)}${result.fyiSent ? `, plus ${result.fyiSent} FYI${result.fyiSent === 1 ? '' : 's'} to their CCs` : ''}.`} Each is logged in the Sheet's Send log tab.
           </div>
-          {result.failed.length > 0 && (
+          {result.failed.some((f) => !f.fyi) && (
             <div className="notice error">
-              {result.failed.length} didn't go out. They're still marked not sent, so they'll be included next time.
-              <ul>{result.failed.map((f) => <li key={f.email}>{f.organization || f.email}: {f.error}</li>)}</ul>
+              {result.failed.filter((f) => !f.fyi).length} invite{result.failed.filter((f) => !f.fyi).length === 1 ? '' : 's'} didn't go out. They're still marked not sent, so they'll be included next time. Their CCs weren't emailed.
+              <ul>{result.failed.filter((f) => !f.fyi).map((f) => <li key={f.email}>{f.organization || f.email}: {f.error}</li>)}</ul>
+            </div>
+          )}
+          {result.failed.some((f) => f.fyi) && (
+            <div className="notice error">
+              {result.failed.filter((f) => f.fyi).length} FYI{result.failed.filter((f) => f.fyi).length === 1 ? '' : 's'} didn't go out. Use Send missing FYIs on the Recipients page to retry. It re-sends to every CC at that district.
+              <ul>{result.failed.filter((f) => f.fyi).map((f) => <li key={f.email}>{f.organization}: {f.email}, {f.error}</li>)}</ul>
             </div>
           )}
           <div className="actions"><button className="btn" type="button" onClick={onClose}>Done</button></div>
@@ -159,7 +184,7 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
             <p className="ed-hint">Only addresses this Google account can send as are listed. To add a shared address like success@, add it under Gmail settings &gt; Accounts &gt; Send mail as, on the account that runs the Sheet.</p>
           </section>
 
-          {tpl?.subject && sample && (
+          {tpl?.subject && sample && kind !== 'fyi' && (
             <section className="send-step">
               <h3>What {sample.organization || sample.name} will get</h3>
               <div className="email-preview">
@@ -171,11 +196,24 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
               </div>
             </section>
           )}
+          {sample && sampleCc.length > 0 && (kind === 'fyi' ? tpl : fyiTpl)?.subject && (
+            <section className="send-step">
+              <h3>What their CCs will get</h3>
+              <p className="hint">Each CC gets their own copy, right after the invite goes out. No link.</p>
+              <div className="email-preview">
+                <div><span>From</span>{fromName.trim() ? `${fromName.trim()} <${from}>` : from}</div>
+                {replyTo.trim() && <div><span>Reply to</span>{replyTo.trim()}</div>}
+                <div><span>To</span>{sampleCc[0].email}{sampleCc.length > 1 ? ` (and ${sampleCc.length - 1} more, separately)` : ''}</div>
+                <div><span>Subject</span><strong>{fill((kind === 'fyi' ? tpl : fyiTpl)!.subject, sampleCc[0])}</strong></div>
+                <pre>{fill((kind === 'fyi' ? tpl : fyiTpl)!.body, sampleCc[0])}</pre>
+              </div>
+            </section>
+          )}
 
           <section className="send-step">
-            <h3>Who gets it: {n} {n === 1 ? 'person' : 'people'}</h3>
+            <h3>Who gets it: {kind === 'fyi' ? `${fyiCount} CC${fyiCount === 1 ? '' : 's'} at ${n} ${n === 1 ? 'district' : 'districts'}` : people(n)}{kind === 'invite' && fyiCount > 0 ? `, plus ${fyiCount} FYI${fyiCount === 1 ? '' : 's'} to CCs` : ''}</h3>
             {n > 0 ? (
-              <ul className="send-list">{plan.go.map((r) => <li key={r.token}><strong>{r.organization || r.name}</strong> <span className="hint">{r.name && r.organization ? r.name + ' · ' : ''}{r.email}</span></li>)}</ul>
+              <ul className="send-list">{plan.go.map((r) => <li key={r.token}><strong>{r.organization || r.name}</strong> <span className="hint">{kind === 'fyi' ? '' : `${r.name && r.organization ? r.name + ' · ' : ''}${r.email}`}{kind !== 'reminder' && ccCount(r) > 0 ? `${kind === 'fyi' ? '' : ' · '}CC: ${parseCc(r.cc || '').list.map((p) => p.name || p.email).join(', ')}` : ''}</span></li>)}</ul>
             ) : <p className="hint">Nobody right now.</p>}
             {plan.skip.length > 0 && (
               <details><summary className="hint">{plan.skip.length} skipped</summary>
@@ -186,21 +224,21 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
 
           <section className="send-step">
             <h3>1. Send yourself a test</h3>
-            <p className="hint">Required before every send. It goes only to {snd.me.email || 'you'}. Changing the email or the sender needs a new test.</p>
+            <p className="hint">Required before every send. It goes only to {snd.me.email || 'you'}{kind === 'invite' && fyiCount > 0 ? ', and includes a test of the FYI email' : ''}. Changing the email or the sender needs a new test.</p>
             <button className="btn outline small" type="button" onClick={sendTest} disabled={!canTest}>{busy === 'test' ? 'Sending test…' : tested ? 'Send another test' : 'Send me a test'}</button>
             {tested && <p className="hint">Test sent at {testedAt}. Check your inbox before sending.</p>}
           </section>
 
           <section className="send-step">
             <h3>2. Confirm</h3>
-            <label className="ed-field"><span className="ed-label">Type {n} to confirm you're sending to {n} {n === 1 ? 'person' : 'people'}</span>
+            <label className="ed-field"><span className="ed-label">Type {n} to confirm you're sending to {kind === 'fyi' ? `the CCs at ${n} ${n === 1 ? 'district' : 'districts'}` : people(n)}</span>
               <input inputMode="numeric" value={typed} onChange={(e) => setTyped(e.target.value)} disabled={!tested || !!busy || n === 0} autoComplete="off" /></label>
           </section>
 
           {message && <div className={'notice ' + message.kind} role="alert">{message.text}</div>}
           <div className="actions">
             <button className="btn ghost" type="button" onClick={onClose} disabled={!!busy}>Cancel</button>
-            <button className="btn" type="button" onClick={send} disabled={!canSend}>{busy === 'send' ? 'Sending…' : `Send to ${n} ${n === 1 ? 'person' : 'people'}`}</button>
+            <button className="btn" type="button" onClick={send} disabled={!canSend}>{busy === 'send' ? 'Sending…' : kind === 'fyi' ? `Send ${fyiCount} FYI${fyiCount === 1 ? '' : 's'}` : `Send to ${people(n)}${kind === 'invite' && fyiCount ? ` + ${fyiCount} FYI${fyiCount === 1 ? '' : 's'}` : ''}`}</button>
           </div>
         </>}
       </div>

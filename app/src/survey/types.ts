@@ -76,6 +76,8 @@ export interface EmailSettings {
   invite?: OutreachEmail;
   /** Sent from Recipients > Send reminders, to people who were invited and haven't answered. */
   reminder?: OutreachEmail;
+  /** Goes to each CC on a recipient row when their invite is sent. No link. {cc_name}, {name}, {organization}, {deadline}, {title}, {sender}. */
+  fyi?: OutreachEmail;
 }
 
 export interface OutreachEmail { subject: string; body: string }

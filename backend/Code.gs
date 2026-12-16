@@ -9,7 +9,7 @@
  * Bound to the hub spreadsheet. Tabs:
  *   Surveys    — one row per survey: id, title, status, the tabs it uses, and its full definition (JSON)
  *   Settings   — Key / Value pairs shared by all surveys (PAGE_URL, ...)
- *   <survey> Recipients — Token | Organization | Name | Email | Link | Status | Submitted at
+ *   <survey> Recipients — Token | Organization | Name | Email | Link | Status | Submitted at | Invited at | Reminded at | CC | FYI sent at
  *   <survey> Responses  — Submitted at | Updated at | Token | <org label> | one column per question
  * Columns are found by their header text, so you can reorder them or add your own (e.g. "Assigned to");
  * the script never overwrites columns it doesn't own.
@@ -35,9 +35,11 @@ var RECIPIENT_COLS = {
   status: ['Status'],
   submitted: ['Submitted at'],
   invited: ['Invited at'],
-  reminded: ['Reminded at']
+  reminded: ['Reminded at'],
+  cc: ['CC'],
+  fyi: ['FYI sent at']
 };
-var RECIPIENT_HEADERS = ['Token', 'Organization', 'Name', 'Email', 'Link', 'Status', 'Submitted at', 'Invited at', 'Reminded at'];
+var RECIPIENT_HEADERS = ['Token', 'Organization', 'Name', 'Email', 'Link', 'Status', 'Submitted at', 'Invited at', 'Reminded at', 'CC', 'FYI sent at'];
 var SEND_LOG_TAB = 'Send log';
 var SEND_LOG_HEADERS = ['Sent at', 'Survey', 'Kind', 'Sent by', 'From', 'To', 'Organization', 'Result'];
 /** Reminders skip anyone reminded more recently than this. */
@@ -440,8 +442,13 @@ function maxPerSend_(s) {
 
 /** The kind's template from the saved survey, or an error. */
 function sendTemplate_(def, kind) {
-  if (kind !== 'invite' && kind !== 'reminder') throw new Error('Unknown email kind.');
+  if (kind !== 'invite' && kind !== 'reminder' && kind !== 'fyi') throw new Error('Unknown email kind.');
   var t = (def.emails || {})[kind] || {};
+  if (kind === 'fyi') {
+    if (!String(t.subject || '').trim() || !String(t.body || '').trim()) throw new Error('Write the FYI email first (Edit survey > Emails), then save the survey. It goes to the CCs.');
+    if (String(t.subject + t.body).indexOf('{link}') !== -1) throw new Error('Take {link} out of the FYI email. Only the main contact gets the link.');
+    return { subject: String(t.subject), body: String(t.body) };
+  }
   if (!String(t.subject || '').trim() || !String(t.body || '').trim()) throw new Error('Write the ' + kind + ' email first (Edit survey > Emails), then save the survey.');
   if (String(t.body).indexOf('{link}') === -1) throw new Error('The ' + kind + ' email needs {link} in it, or people won\'t get their link.');
   return { subject: String(t.subject), body: String(t.body) };
@@ -459,12 +466,19 @@ function sender_(who, body) {
   return { from: from, name: name, replyTo: replyTo };
 }
 
-function sendVars_(def, r, snd) {
+function sendVars_(def, r, snd, person) {
   var v = templateVars(def, r);
-  v.link = r.link;
+  v.link = person ? '' : r.link;
   v.title = def.title || '';
   v.sender = snd.name;
+  var cc = ccVars(parseCc(r.cc).list, person || null);
+  v.cc_names = cc.cc_names; v.cc_line = cc.cc_line; v.cc_name = cc.cc_name;
   return v;
+}
+
+/** One email's subject and body, with blank lines from empty values cleaned up. */
+function renderEmail_(def, tpl, vars) {
+  return { subject: fillTemplate(tpl.subject, def, {}, vars), body: tidyEmail(fillTemplate(tpl.body, def, {}, vars)) };
 }
 
 /** Who would get this kind of email now, and who is skipped and why. */
@@ -477,10 +491,13 @@ function sendPlan_(sv, kind) {
     if (!r.token || !r.link) why = 'No link yet';
     else if (!EMAIL_RE.test(r.email)) why = 'No email';
     else if (r.status === 'Submitted') why = 'Already answered';
+    else if (kind === 'fyi' && !r.invited) why = 'Not invited yet';
+    else if (kind === 'fyi' && !parseCc(r.cc).list.length) why = 'No CCs';
+    else if (kind === 'fyi' && r.fyi) why = 'FYI already sent';
     else if (kind === 'invite' && r.invited) why = 'Already invited';
     else if (kind === 'reminder' && !r.invited) why = 'Not invited yet';
     else if (kind === 'reminder' && r.reminded && now - new Date(r.reminded).getTime() < REMINDER_GAP_DAYS * 864e5) why = 'Reminded in the last ' + REMINDER_GAP_DAYS + ' days';
-    (why ? skip : go).push({ token: r.token, organization: r.organization, name: r.name, email: r.email, link: r.link, why: why });
+    (why ? skip : go).push({ token: r.token, organization: r.organization, name: r.name, email: r.email, link: r.link, cc: r.cc, why: why });
   });
   return { go: go, skip: skip };
 }
@@ -489,10 +506,22 @@ function testKey_(who, def, kind) {
   return 'test:' + who.email + ':' + def.id + ':' + kind;
 }
 
-/** A fingerprint of exactly what would be sent: template plus sender. Changing either needs a new test. */
-function sendSig_(tpl, snd) {
-  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify([tpl.subject, tpl.body, snd.from, snd.name, snd.replyTo]), Utilities.Charset.UTF_8);
+/** A fingerprint of exactly what would be sent: templates plus sender. Changing any of them needs a new test. */
+function sendSig_(tpl, snd, fyi) {
+  var parts = [tpl.subject, tpl.body, snd.from, snd.name, snd.replyTo];
+  if (fyi) parts.push(fyi.subject, fyi.body);
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(parts), Utilities.Charset.UTF_8);
   return Utilities.base64Encode(bytes);
+}
+
+/** The FYI template that goes along with this send, if any. Invites need it when anyone on the list has CCs. */
+function fyiFor_(def, kind, plan) {
+  if (kind === 'fyi') return null; // the FYI is the main template then
+  if (kind !== 'invite') return null;
+  var anyCc = plan.go.some(function (r) { return parseCc(r.cc).list.length; });
+  var t = (def.emails || {}).fyi;
+  if (!anyCc && !(t && String(t.body || '').trim())) return null;
+  return sendTemplate_(def, 'fyi');
 }
 
 function sendTest_(who, body) {
@@ -502,15 +531,56 @@ function sendTest_(who, body) {
   var tpl = sendTemplate_(def, kind);
   var snd = sender_(who, body);
   var plan = sendPlan_(sv, kind);
-  var sample = plan.go[0] || plan.skip.filter(function (r) { return r.link; })[0] ||
-    { organization: 'Sample ' + (def.orgLabel || 'Organization'), name: 'Sample person', email: who.email, link: String(getSettings_().PAGE_URL || '') + '?d=sample' };
-  var vars = sendVars_(def, sample, snd);
-  gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: who.email,
-    subject: '[Test] ' + fillTemplate(tpl.subject, def, {}, vars),
-    body: '(Test: this is what ' + (sample.organization || sample.name) + ' would get. Their link works, so don\'t submit through it.)\n\n' + fillTemplate(tpl.body, def, {}, vars) });
-  PropertiesService.getScriptProperties().setProperty(testKey_(who, def, kind), JSON.stringify({ at: Date.now(), sig: sendSig_(tpl, snd) }));
-  logSend_([[new Date(), def.title, kind + ' test', who.email, snd.from, who.email, sample.organization || '', 'Sent']]);
-  return { ok: true, to: who.email };
+  var fyi = fyiFor_(def, kind, plan);
+  var sample = plan.go.filter(function (r) { return parseCc(r.cc).list.length; })[0] || plan.go[0] ||
+    plan.skip.filter(function (r) { return r.link; })[0] ||
+    { organization: 'Sample ' + (def.orgLabel || 'Organization'), name: 'Sample person', email: who.email, link: String(getSettings_().PAGE_URL || '') + '?d=sample', cc: '' };
+  var who_ = sample.organization || sample.name;
+  var log = [];
+  var ccs = parseCc(sample.cc).list;
+  if (kind === 'fyi') {
+    var m = renderEmail_(def, tpl, sendVars_(def, sample, snd, ccs[0] || { name: 'Sample CC', email: who.email }));
+    gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: who.email, subject: '[Test FYI] ' + m.subject,
+      body: '(Test: this is what ' + (ccs[0] ? ccs[0].name || ccs[0].email : 'a CC') + ' at ' + who_ + ' would get.)\n\n' + m.body });
+    log.push([new Date(), def.title, 'fyi test', who.email, snd.from, who.email, sample.organization || '', 'Sent']);
+  } else {
+    var e = renderEmail_(def, tpl, sendVars_(def, sample, snd));
+    gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: who.email,
+      subject: '[Test] ' + e.subject,
+      body: '(Test: this is what ' + who_ + ' would get. Their link works, so don\'t submit through it.)\n\n' + e.body });
+    log.push([new Date(), def.title, kind + ' test', who.email, snd.from, who.email, sample.organization || '', 'Sent']);
+    if (fyi) {
+      var cc0 = ccs[0] || { name: 'Sample CC', email: who.email };
+      var f = renderEmail_(def, fyi, sendVars_(def, sample, snd, cc0));
+      gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: who.email, subject: '[Test FYI] ' + f.subject,
+        body: '(Test: each CC at ' + who_ + ' gets this, with no link. This one is what ' + (cc0.name || cc0.email) + ' would get.)\n\n' + f.body });
+      log.push([new Date(), def.title, 'fyi test', who.email, snd.from, who.email, sample.organization || '', 'Sent']);
+    }
+  }
+  PropertiesService.getScriptProperties().setProperty(testKey_(who, def, kind), JSON.stringify({ at: Date.now(), sig: sendSig_(tpl, snd, fyi) }));
+  logSend_(log);
+  return { ok: true, to: who.email, fyi: !!fyi || kind === 'fyi' };
+}
+
+/** Sends the FYI to each CC of one recipient. Returns the failures; marks FYI sent at when all went out. */
+function sendFyis_(def, fyi, r, snd, who, sh, c, log) {
+  var failed = [];
+  parseCc(r.cc).list.forEach(function (p) {
+    var result = 'Sent';
+    try {
+      var m = renderEmail_(def, fyi, sendVars_(def, r, snd, p));
+      gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: p.email, subject: m.subject, body: m.body });
+    } catch (e) {
+      result = 'Failed: ' + (e && e.message ? e.message : e);
+      failed.push({ token: r.token, organization: r.organization, email: p.email, error: String(e && e.message ? e.message : e), fyi: true });
+    }
+    log.push([new Date(), def.title, 'fyi', who.email, snd.from, p.email, r.organization, result]);
+  });
+  if (!failed.length) {
+    var row = findRowByValue_(sh, c.token, r.token);
+    if (row) sh.getRange(row, c.fyi).setValue(new Date());
+  }
+  return failed;
 }
 
 function sendBatch_(who, body) {
@@ -522,13 +592,14 @@ function sendBatch_(who, body) {
   var kind = String(body.kind || '');
   var tpl = sendTemplate_(def, kind);
   var snd = sender_(who, body);
+  var plan = sendPlan_(sv, kind);
+  var fyi = fyiFor_(def, kind, plan);
 
   var t = JSON.parse(PropertiesService.getScriptProperties().getProperty(testKey_(who, def, kind)) || 'null');
-  if (!t || t.sig !== sendSig_(tpl, snd) || Date.now() - t.at > TEST_VALID_HOURS * 36e5) {
+  if (!t || t.sig !== sendSig_(tpl, snd, fyi) || Date.now() - t.at > TEST_VALID_HOURS * 36e5) {
     return { ok: false, error: 'test', message: 'Send yourself a test of this exact email first. Changing the email or the sender needs a new test.' };
   }
 
-  var plan = sendPlan_(sv, kind);
   var want = (body.tokens || []).map(String).sort();
   var have = plan.go.map(function (r) { return r.token; }).sort();
   if (Number(body.confirm) !== have.length || want.join(',') !== have.join(',')) {
@@ -536,31 +607,44 @@ function sendBatch_(who, body) {
   }
   if (!have.length) throw new Error('Nobody to send to.');
   var max = maxPerSend_(s);
-  if (have.length > max) throw new Error('That\'s ' + have.length + ' emails; one send is limited to ' + max + ' (MAX_PER_SEND in Settings).');
+  var total = kind === 'fyi' ? 0 : have.length;
+  if (kind === 'fyi' || fyi) plan.go.forEach(function (r) { total += parseCc(r.cc).list.length; });
+  if (total > max) throw new Error('That\'s ' + total + ' emails' + (total !== have.length ? ' counting the FYIs' : '') + '; one send is limited to ' + max + ' (MAX_PER_SEND in Settings).');
 
   var sh = sheetById_(sv.recipientsId);
-  ensureColumns_(sh, ['Invited at', 'Reminded at']);
+  ensureColumns_(sh, ['Invited at', 'Reminded at', 'CC', 'FYI sent at']);
   var c = recipientCols_(sh);
-  var col = kind === 'invite' ? c.invited : c.reminded;
-  var sent = [], failed = [], log = [];
+  var sent = [], failed = [], log = [], fyiSent = 0;
   plan.go.forEach(function (r) {
+    if (kind === 'fyi') {
+      var ff = sendFyis_(def, tpl, r, snd, who, sh, c, log);
+      fyiSent += parseCc(r.cc).list.length - ff.length;
+      failed = failed.concat(ff);
+      if (!ff.length) sent.push(r.token);
+      return;
+    }
     var result = 'Sent';
     try {
-      var vars = sendVars_(def, r, snd);
-      gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: r.email,
-        subject: fillTemplate(tpl.subject, def, {}, vars), body: fillTemplate(tpl.body, def, {}, vars) });
+      var m = renderEmail_(def, tpl, sendVars_(def, r, snd));
+      gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: r.email, subject: m.subject, body: m.body });
       // Mark right away, so a retry or a second click never sends to the same person twice.
       var row = findRowByValue_(sh, c.token, r.token);
-      if (row) sh.getRange(row, col).setValue(new Date());
+      if (row) sh.getRange(row, kind === 'invite' ? c.invited : c.reminded).setValue(new Date());
       sent.push(r.token);
     } catch (e) {
       result = 'Failed: ' + (e && e.message ? e.message : e);
       failed.push({ token: r.token, organization: r.organization, email: r.email, error: String(e && e.message ? e.message : e) });
     }
     log.push([new Date(), def.title, kind, who.email, snd.from, r.email, r.organization, result]);
+    // The CCs only hear about it once the invite actually went out.
+    if (result === 'Sent' && fyi && parseCc(r.cc).list.length) {
+      var f = sendFyis_(def, fyi, r, snd, who, sh, c, log);
+      fyiSent += parseCc(r.cc).list.length - f.length;
+      failed = failed.concat(f);
+    }
   });
   logSend_(log);
-  return { ok: true, sent: sent.length, failed: failed, rows: readRecipients_(sv) };
+  return { ok: true, sent: sent.length, fyiSent: fyiSent, failed: failed, rows: readRecipients_(sv) };
 }
 
 function logSend_(rows) {
@@ -673,7 +757,8 @@ function readRecipients_(s) {
   return vals.map(function (r) {
     var get = function (k) { return c[k] ? String(r[c[k] - 1]).trim() : ''; };
     return { token: get('token'), organization: get('organization'), name: get('name'), email: get('email'),
-      link: get('link'), status: get('status'), submitted: get('submitted'), invited: get('invited'), reminded: get('reminded') };
+      link: get('link'), status: get('status'), submitted: get('submitted'), invited: get('invited'), reminded: get('reminded'),
+      cc: get('cc'), fyi: get('fyi') };
   }).filter(function (r) { return r.token || r.organization || r.name || r.email; });
 }
 
@@ -684,7 +769,11 @@ function readRecipients_(s) {
 function saveRecipients_(s, rows) {
   var sh = sheetById_(s.recipientsId);
   var c = recipientCols_(sh);
-  ['token', 'organization', 'name', 'email', 'link', 'status', 'submitted', 'invited', 'reminded'].forEach(function (k, i) {
+  rows.forEach(function (r) {
+    var bad = parseCc(r.cc).bad;
+    if (bad.length) throw new Error('Check the CC for ' + (r.organization || r.name || 'a row') + ': "' + bad[0] + '" isn\'t an email.');
+  });
+  ['token', 'organization', 'name', 'email', 'link', 'status', 'submitted', 'invited', 'reminded', 'cc', 'fyi'].forEach(function (k, i) {
     if (!c[k]) { var col = sh.getLastColumn() + 1; sh.getRange(1, col).setValue(RECIPIENT_HEADERS[i]).setFontWeight('bold'); c[k] = col; }
   });
   var width = sh.getLastColumn();
@@ -705,6 +794,7 @@ function saveRecipients_(s, rows) {
     line[c.organization - 1] = String(r.organization || '').trim();
     line[c.name - 1] = String(r.name || '').trim();
     line[c.email - 1] = String(r.email || '').trim();
+    line[c.cc - 1] = formatCc(parseCc(r.cc).list);
     line[c.link - 1] = base ? base + '?d=' + token : '';
     return line;
   }).filter(function (line) { return line[c.organization - 1] || line[c.name - 1] || line[c.email - 1]; });
@@ -1174,6 +1264,52 @@ function progressFields(section) {
 
 function slugify(text) {
   return String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'survey';
+}
+
+// ---------- CC (FYI) people ----------
+// Stored in one cell as "Name <email>; Name <email>". Bare emails work too.
+
+/** People from a CC cell. Anything without a valid email is returned in `bad`. */
+function parseCc(text) {
+  var list = [], bad = [];
+  String(text || '').split(/[;\n]+/).forEach(function (part) {
+    var p = part.trim();
+    if (!p) return;
+    var m = p.match(/^(.*?)<\s*([^<>\s]+)\s*>$/);
+    var name = m ? m[1].replace(/["']/g, '').trim() : '';
+    var email = (m ? m[2] : p).trim();
+    if (!m && p.indexOf(' ') !== -1) { var bits = p.split(/\s+/); email = bits.pop(); name = bits.join(' '); }
+    name = name.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim(); // "Pete (Superintendent)" -> "Pete"
+    if (EMAIL_RE.test(email)) list.push({ name: name, email: email });
+    else bad.push(p);
+  });
+  return { list: list, bad: bad };
+}
+
+function formatCc(list) {
+  return (list || []).map(function (p) { return p.name ? p.name + ' <' + p.email + '>' : p.email; }).join('; ');
+}
+
+/** "A", "A and B", "A, B, and C". */
+function joinNames(names) {
+  var n = (names || []).filter(Boolean);
+  if (n.length < 3) return n.join(' and ');
+  return n.slice(0, -1).join(', ') + ', and ' + n[n.length - 1];
+}
+
+/** Values for the invite ({cc_names}, {cc_line}) and the FYI ({cc_name}, the CC's first name). */
+function ccVars(list, person) {
+  var names = (list || []).map(function (p) { return p.name || p.email; });
+  return {
+    cc_names: joinNames(names),
+    cc_line: names.length ? "I've also let " + joinNames(names) + ' know this is coming.' : '',
+    cc_name: person ? (String(person.name || '').split(/\s+/)[0] || 'there') : ''
+  };
+}
+
+/** Templates can leave an empty line behind when {cc_line} is blank. */
+function tidyEmail(text) {
+  return String(text || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /* ---------- Starter survey: the yellow. sign-up (from app/src/surveys/yellowSignup.json) ---------- */

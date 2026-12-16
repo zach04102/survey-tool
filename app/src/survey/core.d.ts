@@ -29,3 +29,9 @@ export function templateVars(survey: Survey, recipient: Recipient | null): Recor
 export function summaryRows(survey: Survey, answers: Answers, recipient: Recipient | null, fieldIds?: string[]): Array<[string, string]>;
 export function progressFields(section: Section): Field[];
 export function slugify(text: string): string;
+export interface CcPerson { name: string; email: string }
+export function parseCc(text: string): { list: CcPerson[]; bad: string[] };
+export function formatCc(list: CcPerson[]): string;
+export function joinNames(names: string[]): string;
+export function ccVars(list: CcPerson[], person?: CcPerson | null): { cc_names: string; cc_line: string; cc_name: string };
+export function tidyEmail(text: string): string;

@@ -416,6 +416,111 @@ test('MAX_PER_SEND caps one send', () => {
   assert.match(g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: tokensFor(['Fort Cherry', 'Weld']), confirm: 2 }).error, /limited to 1/);
 });
 
+test('CCs: saved cleanly, bad ones refused, shown on the list', () => {
+  const { admin } = sendSetup();
+  const rows = admin('recipients', { id: 'yellow-signup' }).rows;
+  const fc = rows.find((r) => r.organization === 'Fort Cherry');
+  fc.cc = 'Renee Miller (Business Manager) <renee@fortcherry.org>;  tom@fortcherry.org';
+  const saved = admin('saveRecipients', { id: 'yellow-signup', rows });
+  assert.equal(saved.rows.find((r) => r.organization === 'Fort Cherry').cc, 'Renee Miller <renee@fortcherry.org>; tom@fortcherry.org');
+  fc.cc = 'Renee Miller <not-an-email>';
+  assert.match(admin('saveRecipients', { id: 'yellow-signup', rows }).error, /Check the CC for Fort Cherry/);
+});
+
+function withCcs(t) {
+  const { admin } = t;
+  const s = admin('get', { id: 'yellow-signup' }).survey;
+  s.emails.invite = { subject: 'Form for {organization}', body: 'Hi {name},\n\n{link}\n\n{cc_line}\n\nThanks,\n{sender}' };
+  s.emails.fyi = { subject: 'Heads up: {organization}', body: 'Hi {cc_name},\n\n{name} is handling the form for {organization}.\n\nThanks,\n{sender}' };
+  admin('save', { survey: s });
+  const rows = admin('recipients', { id: 'yellow-signup' }).rows;
+  rows.find((r) => r.organization === 'Fort Cherry').cc = 'Renee Miller <renee@fortcherry.org>; Tom Samosky <tom@fortcherry.org>';
+  admin('saveRecipients', { id: 'yellow-signup', rows });
+  return t;
+}
+
+test('invites: each CC gets their own FYI with no link, and the invite names them', () => {
+  const { gs, g, sender, tokensFor, ss } = withCcs(sendSetup());
+  const both = tokensFor(['Fort Cherry', 'Weld']);
+  const test = g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  assert.equal(test.fyi, true);
+  assert.deepEqual(gs.gmail.map((m) => m.subject), ['[Test] Form for Fort Cherry', '[Test FYI] Heads up: Fort Cherry']);
+  assert.ok(gs.gmail.every((m) => m.to === 'zach@unitegps.com'));
+
+  const r = g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: both, confirm: 2 });
+  assert.equal(r.sent, 2);
+  assert.equal(r.fyiSent, 2);
+  const real = gs.gmail.slice(2);
+  assert.deepEqual(real.map((m) => m.to).sort(), ['fred@weld.org', 'lindsey@fortcherry.org', 'renee@fortcherry.org', 'tom@fortcherry.org']);
+  const inv = real.find((m) => m.to === 'lindsey@fortcherry.org');
+  assert.match(inv.body, /I've also let Renee Miller and Tom Samosky know this is coming\./);
+  const weld = real.find((m) => m.to === 'fred@weld.org');
+  assert.ok(!/also let/.test(weld.body) && !/\n\n\n/.test(weld.body), 'no CC line and no gap when a district has no CCs');
+  const renee = real.find((m) => m.to === 'renee@fortcherry.org');
+  assert.equal(renee.subject, 'Heads up: Fort Cherry');
+  assert.match(renee.body, /^Hi Renee,\n\nLindsey is handling/);
+  const link = r.rows.find((x) => x.organization === 'Fort Cherry').link;
+  assert.ok(!real.filter((m) => /fortcherry/.test(m.to) && m.to !== 'lindsey@fortcherry.org').some((m) => m.body.includes(link) || m.body.includes('?d=')));
+  assert.ok(r.rows.find((x) => x.organization === 'Fort Cherry').fyi);
+  assert.equal(r.rows.find((x) => x.organization === 'Weld').fyi, '');
+  const sl = ss.getSheetByName('Send log');
+  assert.deepEqual(sl.getRange(2, 3, sl.getLastRow() - 1, 1).getValues().map((x) => x[0]).sort(),
+    ['fyi', 'fyi', 'fyi test', 'invite', 'invite', 'invite test']);
+});
+
+test('invites with CCs need an FYI email without {link}; changing it needs a new test', () => {
+  const t = withCcs(sendSetup());
+  const { g, sender, tokensFor, admin } = t;
+  const both = tokensFor(['Fort Cherry', 'Weld']);
+  const s = admin('get', { id: 'yellow-signup' }).survey;
+  s.emails.fyi.body = 'Hi {cc_name}, here: {link}';
+  admin('save', { survey: s });
+  assert.match(g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender }).error, /Take \{link\} out/);
+  delete s.emails.fyi;
+  admin('save', { survey: s });
+  assert.match(g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender }).error, /Write the FYI email/);
+  s.emails.fyi = { subject: 'Heads up', body: 'Hi {cc_name}' };
+  admin('save', { survey: s });
+  assert.equal(g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender }).ok, true);
+  s.emails.fyi.body = 'Hello {cc_name}';
+  admin('save', { survey: s });
+  assert.equal(g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: both, confirm: 2 }).error, 'test');
+});
+
+test('a failed FYI is reported, the invite still counts, and the catch-up send gets it out', () => {
+  const { gs, g, sender, tokensFor, admin } = withCcs(sendSetup());
+  gs.gmailFail.add('tom@fortcherry.org');
+  g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  const r = g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: tokensFor(['Fort Cherry', 'Weld']), confirm: 2 });
+  assert.equal(r.sent, 2);
+  assert.equal(r.fyiSent, 1);
+  assert.deepEqual(r.failed.map((f) => [f.email, f.fyi]), [['tom@fortcherry.org', true]]);
+  const fc = r.rows.find((x) => x.organization === 'Fort Cherry');
+  assert.ok(fc.invited);
+  assert.equal(fc.fyi, '');
+
+  // Catch-up: FYIs for invited districts whose FYIs didn't all go out (or whose CCs were added later).
+  gs.gmailFail.clear();
+  const fyiSend = () => g('send', { id: 'yellow-signup', kind: 'fyi', ...sender, tokens: [fc.token], confirm: 1 });
+  assert.equal(fyiSend().error, 'test');
+  g('sendTest', { id: 'yellow-signup', kind: 'fyi', ...sender });
+  assert.match(gs.gmail.at(-1).subject, /^\[Test FYI\]/);
+  const before = gs.gmail.length;
+  const again = fyiSend();
+  assert.equal(again.fyiSent, 2);
+  assert.ok(again.rows.find((x) => x.organization === 'Fort Cherry').fyi);
+  assert.equal(gs.gmail.length, before + 2);
+  assert.equal(fyiSend().error, 'changed'); // nothing left to send
+  admin('recipients', { id: 'yellow-signup' });
+});
+
+test('MAX_PER_SEND counts the FYIs too', () => {
+  const { ss, g, sender, tokensFor } = withCcs(sendSetup());
+  setSetting(ss, 'MAX_PER_SEND', '3');
+  g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  assert.match(g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: tokensFor(['Fort Cherry', 'Weld']), confirm: 2 }).error, /4 emails counting the FYIs/);
+});
+
 test('one call loads a whole admin screen, and saves show up right away despite the cache', () => {
   const { admin } = setup();
   const p = admin('page', { id: 'yellow-signup', parts: ['survey', 'recipients', 'list'] });
