@@ -242,6 +242,9 @@ table.grid td input.bad { border-color: var(--error); }
 .resp-card.compact .resp-head .hint { margin-left: 0; width: 100%; font-size: 12px; }
 .resp-card.compact .resp-facts { grid-template-columns: 1fr 1fr; gap: 8px 16px; }
 .resp-card.compact .resp-long p { max-height: 7.5em; overflow: auto; }
+.resp-card.compact .track-help { margin: 0; font-size: 12px; line-height: 17px; padding-top: 10px; border-top: 1px solid var(--border); }
+.resp-card.compact.track-only { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); border-radius: 0; }
+.showing .row-menu { margin-left: -4px; }
 
 .peek-anchor { display: inline-flex; border-radius: 999px; cursor: default; outline: none; }
 .peek-anchor:focus-visible { box-shadow: 0 0 0 2px var(--focus); }

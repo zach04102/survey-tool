@@ -30,11 +30,15 @@ async function post<T>(body: unknown, retries = 0): Promise<T> {
   }
 }
 
-export async function loadBoot(token: string): Promise<Boot> {
-  // Loading is read-only, so it's safe to retry.
+/**
+ * One call per page open. The backend notes the open on the person's row (a retry within 30 minutes
+ * is the same visit), unless `preview` says this is one of our own clicks.
+ */
+export async function loadBoot(token: string, preview = false): Promise<Boot> {
+  // Safe to retry: nothing is saved, and a repeat doesn't count as a second visit.
   for (let attempt = 0; ; attempt++) {
     try {
-      const r = await fetch(`${API_URL}?api=load&d=${encodeURIComponent(token)}`);
+      const r = await fetch(`${API_URL}?api=load&d=${encodeURIComponent(token)}${preview ? '&preview=1' : ''}`);
       return await r.json();
     } catch (e) {
       if (attempt >= 2) throw e;
@@ -47,6 +51,31 @@ export function submitAnswers(token: string, data: Answers): Promise<SubmitResul
   return post({ action: 'submit', token, data });
 }
 
+const startedKey = (token: string) => `survey-started:${token}`;
+
+/**
+ * Tells the backend this person changed their first answer. Sent once per link per browser (remembered in
+ * localStorage) and never waited on: no spinner, error or retry. A preview is sent with its flag so the
+ * backend ignores it, and it doesn't set the remembered flag, so our own click can't hide the person's real start.
+ */
+export function noteStarted(token: string, preview: boolean): void {
+  if (!token) return;
+  if (!preview) {
+    try {
+      if (window.localStorage.getItem(startedKey(token))) return;
+      window.localStorage.setItem(startedKey(token), '1');
+    } catch { /* storage blocked: the caller still sends at most once per page open */ }
+  }
+  try {
+    void fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'started', token, preview }),
+      keepalive: true,
+    }).catch(() => undefined);
+  } catch { /* fire and forget */ }
+}
+
 // ---------- Admin ----------
 
 export interface SurveySummary {
@@ -54,7 +83,9 @@ export interface SurveySummary {
   recipients: number; responses: number;
   recipientsTab: string; responsesTab: string; recipientsGid: number; responsesGid: number;
 }
-export interface RecipientRow { token: string; organization: string; name: string; email: string; link: string; status: string; submitted: string; invited?: string; reminded?: string; cc?: string; fyi?: string }
+export interface RecipientRow { token: string; organization: string; name: string; email: string; link: string; status: string; submitted: string; invited?: string; reminded?: string; cc?: string; fyi?: string;
+  /** Link-open tracking, as shown in the Sheet (same format as Invited at). `visits` is a number as text. */
+  firstOpened?: string; lastOpened?: string; visits?: string; started?: string }
 export interface AdminError { ok: false; error: string }
 
 export class AuthError extends Error {}

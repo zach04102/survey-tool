@@ -32,9 +32,15 @@ class Range {
 }
 
 class Sheet {
-  constructor(name, id) { this.name = name; this.id = id; this.rows = []; }
+  // Like a real Sheet, a tab has a fixed grid (26 columns to start) and writing past it fails.
+  constructor(name, id) { this.name = name; this.id = id; this.rows = []; this.maxCols = 26; }
   cell(r, c) { return (this.rows[r - 1] || [])[c - 1] ?? ''; }
-  set(r, c, v) { while (this.rows.length < r) this.rows.push([]); const row = this.rows[r - 1]; while (row.length < c) row.push(''); row[c - 1] = v; }
+  set(r, c, v) {
+    if (c > this.maxCols) throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
+    while (this.rows.length < r) this.rows.push([]); const row = this.rows[r - 1]; while (row.length < c) row.push(''); row[c - 1] = v;
+  }
+  getMaxColumns() { return this.maxCols; }
+  insertColumnsAfter(after, n) { if (after !== this.maxCols) throw new Error('mock only adds columns at the end'); this.maxCols += n; }
   getName() { return this.name; }
   setName(n) { this.name = n; }
   getSheetId() { return this.id; }

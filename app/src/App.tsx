@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Answers, Boot } from './survey/types';
-import { loadBoot, submitAnswers } from './api';
+import { loadBoot, noteStarted, submitAnswers } from './api';
 import { Brand, confetti, Message, Skeleton } from './components/Bits';
 import { DoneView, SurveyForm } from './components/SurveyForm';
 
@@ -16,10 +16,17 @@ type State =
 /** The page a recipient sees: ?d=<token>. */
 export function RespondentApp() {
   const [state, setState] = useState<State>({ view: 'loading' });
+  // &preview=1 marks our own clicks (test emails, "Open their link"): nothing about them is tracked.
+  const preview = useRef(new URLSearchParams(window.location.search).get('preview') === '1').current;
+  const loaded = useRef(false);
+  const startedSent = useRef(false);
 
   useEffect(() => {
+    // Exactly one load call per page open (the backend counts it as the person opening their link).
+    if (loaded.current) return;
+    loaded.current = true;
     const token = new URLSearchParams(window.location.search).get('d') || '';
-    loadBoot(token)
+    loadBoot(token, preview)
       .then((boot) => {
         if (!boot || !boot.view || (boot.view as string) === 'error') throw new Error('bad response');
         if (boot.survey?.title) document.title = boot.survey.title;
@@ -42,9 +49,21 @@ export function RespondentApp() {
     else if (boot.view === 'closed') body = <Message {...survey.messages.closed} />;
     else if (state.view === 'done') body = <DoneView survey={survey} recipient={boot.recipient} answers={state.answers} />;
     else body = (
-      <SurveyForm survey={survey} recipient={boot.recipient} existing={boot.existing} draftToken={boot.token}
-        submit={(answers) => submitAnswers(boot.token, answers)}
-        onDone={(answers) => { setState({ view: 'done', boot, answers }); confetti(); }} />
+      <>
+        {preview && (
+          <div className="notice info preview-note" role="note">
+            Preview. Opening this or starting answers isn't tracked. Submitting still saves to this person's record.
+          </div>
+        )}
+        <SurveyForm survey={survey} recipient={boot.recipient} existing={boot.existing} draftToken={boot.token}
+          submit={(answers) => submitAnswers(boot.token, answers)}
+          onFirstChange={() => {
+            if (startedSent.current) return;
+            startedSent.current = true;
+            noteStarted(boot.token, preview);
+          }}
+          onDone={(answers) => { setState({ view: 'done', boot, answers }); confetti(); }} />
+      </>
     );
   }
 

@@ -33,6 +33,8 @@ node scripts/build-gs.mjs && node --test backend/test/backend.test.mjs
 node backend/test/server.mjs 8790          # real Code.gs on an in-memory sheet, for browser tests
 ```
 
+The app needs Node 20.19+ or 22.12+ to build (`cd app && npm ci && npx tsc -b && npm run build`); the backend tests run on Node 18 too.
+
 ## Google sign-in for the admin side
 
 The admin side accepts Google sign-in from `ADMIN_DOMAIN` accounts listed in `ADMIN_EMAILS` (Settings tab).
@@ -51,6 +53,24 @@ The Responses page shows each answer as a card (newest first, no side-scrolling)
 
 What the cards show comes from `responseView` in the survey definition: a list of question ids, or `{ "label": "Migration", "fields": ["month", "weeks"] }` to join several into one line. Without it, every question shows. Choice tiles can have a short name for these screens (the "Short name" box under each choice in the editor). Both lists can show 10, 25, 50 or all rows; the choice is remembered in the browser.
 
+## Link-open tracking (Invited → Opened → Started → Submitted)
+
+Recipients shows where each person stands after the invite. It works for every survey and needs no extra Google permissions: the survey page tells the backend, and the backend writes four columns on that survey's Recipients tab.
+
+| Column | Set when |
+| --- | --- |
+| **First opened at** | The link's page loads for the first time. |
+| **Last opened at** | Each visit starts. |
+| **Visits** | +1 per visit. Opening the link again within 30 minutes of the last visit is the same visit. |
+| **Started at** | The person changes their first answer (once per link per browser; saved answers or a draft loading don't count). |
+
+- Nothing is recorded for a survey that isn't Open, an invalid link, or a preview. IP address, browser and device are never recorded.
+- **Previews (our own clicks don't count):** test emails and **Open their link** add `&preview=1` to the link. The page shows a small banner and nothing is tracked; submitting through a preview still saves to that person's record. **Copy link**, **Copy all links**, real invites and reminders never carry it.
+- **On the Recipients screen:** each row has a stage chip (Not invited, Invited, Opened, Started, Answered; the furthest stage wins). The line above the table ("116 invited · 80 opened · 41 started · 30 submitted") filters the table when you click a number; click again to clear. Later stages count toward earlier ones, except Invited, which needs a real invite. **Invited, not opened** is its own filter. The ⋯ menu's **Copy list** copies the people showing (filter and search, every page) as tab-separated rows: organization, name, email, stage, last opened. No links.
+- **Reading it:** Opened isn't proof a person read it, since email security tools can open links. Started and Submitted are the reliable signals. Not opened doesn't mean not received. A forwarded link counts on the original person's row.
+- **Existing lists:** run **Survey tool > Set up / update tabs** once so every Recipients tab gets the columns (saving a list on the Recipients screen adds them too). Until a tab has them, opens on it are simply not recorded.
+- The columns are found by their header text, so you can move them; your own columns are never overwritten.
+
 ## Sending invites and reminders
 
 Recipients > **Send invites** / **Send reminders** email each person their own link from Gmail, through the Apps Script backend.
@@ -59,7 +79,7 @@ Safety checks, all enforced by the backend:
 - `SENDING_ENABLED` in Settings must be TRUE (it starts FALSE). Turn it back off when you're done.
 - Only an admin signed in with Google can send; the admin key can't.
 - The survey must be Open, and the email must contain `{link}`.
-- Before every send, the sender must email themselves a test of that exact email and sender (good for 24 hours).
+- Before every send, the sender must email themselves a test of that exact email and sender (good for 24 hours). The test uses a real person's link marked as a preview, so clicking it isn't counted as them opening it.
 - The sender types the number of people; the backend refuses if that or the list differs from what it would send now.
 - Each person gets one invite, ever, and a reminder at most every 3 days; people who answered are skipped.
 - One send is capped at `MAX_PER_SEND` (default 50). Sends are never retried automatically.

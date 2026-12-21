@@ -10,13 +10,19 @@
  *   Surveys    — one row per survey: id, title, status, the tabs it uses, and its full definition (JSON)
  *   Settings   — Key / Value pairs shared by all surveys (PAGE_URL, ...)
  *   <survey> Recipients — Token | Organization | Name | Email | Link | Status | Submitted at | Invited at | Reminded at | CC | FYI sent at
+ *                         | First opened at | Last opened at | Visits | Started at
  *   <survey> Responses  — Submitted at | Updated at | Token | <org label> | one column per question
+ * Link-open tracking (the last four Recipients columns): First opened at is set the first time the link's page
+ * loads, Last opened at and Visits on each visit (a new visit = more than 30 minutes after the last one), and
+ * Started at on the first answer change. Nothing is recorded for a survey that isn't Open, an invalid link, or
+ * a preview (&preview=1, added to test emails and "Open their link"). No IP, browser or device is ever stored.
  * Columns are found by their header text, so you can reorder them or add your own (e.g. "Assigned to");
  * the script never overwrites columns it doesn't own.
  *
  * Web app (Deploy > Manage deployments; Execute as: Me; Who has access: Anyone):
- *   GET  ?api=load&d=<token>                 -> the survey and saved answers for one link
+ *   GET  ?api=load&d=<token>[&preview=1]     -> the survey and saved answers for one link (records the open)
  *   POST {action:'submit', token, data}      -> save answers, send emails
+ *   POST {action:'started', token, preview}  -> note the first answer change; always answers {ok:true}
  *   GET  ?api=adminConfig                    -> Google sign-in settings for the admin page (no secrets)
  *   POST {action:'admin', idToken|key, op, ...} -> builder, recipients, responses
  *
@@ -37,9 +43,17 @@ var RECIPIENT_COLS = {
   invited: ['Invited at'],
   reminded: ['Reminded at'],
   cc: ['CC'],
-  fyi: ['FYI sent at']
+  fyi: ['FYI sent at'],
+  firstOpened: ['First opened at'],
+  lastOpened: ['Last opened at'],
+  visits: ['Visits'],
+  started: ['Started at']
 };
-var RECIPIENT_HEADERS = ['Token', 'Organization', 'Name', 'Email', 'Link', 'Status', 'Submitted at', 'Invited at', 'Reminded at', 'CC', 'FYI sent at'];
+/** Link-open tracking columns, in the order they are added. */
+var TRACK_HEADERS = ['First opened at', 'Last opened at', 'Visits', 'Started at'];
+var RECIPIENT_HEADERS = ['Token', 'Organization', 'Name', 'Email', 'Link', 'Status', 'Submitted at', 'Invited at', 'Reminded at', 'CC', 'FYI sent at'].concat(TRACK_HEADERS);
+/** Opening the link again counts as a new visit only after this long. */
+var VISIT_GAP_MINUTES = 30;
 var SEND_LOG_TAB = 'Send log';
 var SEND_LOG_HEADERS = ['Sent at', 'Survey', 'Kind', 'Sent by', 'From', 'To', 'Organization', 'Result'];
 /** Reminders skip anyone reminded more recently than this. */
@@ -86,6 +100,11 @@ function setupSurveyTool() {
   if (missing.length) settings.getRange(settings.getLastRow() + 1, 1, missing.length, 3).setValues(missing);
 
   if (!findSurveyRow_(STARTER_SURVEY.id)) migrateYellow_(ss);
+  // Every existing survey's Recipients tab gets the link-open tracking columns.
+  allSurveyRows_().forEach(function (s) {
+    var rec = sheetById_(s.recipientsId);
+    if (rec) ensureColumns_(rec, TRACK_HEADERS);
+  });
   ensureTab_(ss, SEND_LOG_TAB, SEND_LOG_HEADERS);
   // Asks for Gmail permission here (in the Sheet) rather than failing later on the admin page.
   try { sendAsList_(); } catch (e) { Logger.log('Gmail not ready: ' + e); }
@@ -144,7 +163,7 @@ function doGet(e) {
     return json_({ clientId: setting_(cfg, 'GOOGLE_CLIENT_ID'), domain: setting_(cfg, 'ADMIN_DOMAIN'), allowKey: keyAllowed_(cfg) });
   }
   if (p.api === 'load') {
-    try { return json_(loadForToken_(String(p.d || '').trim())); }
+    try { return json_(loadForToken_(String(p.d || '').trim(), isPreview_(p.preview))); }
     catch (err) { return json_({ view: 'error', error: String((err && err.message) || err) }); }
   }
   // Anyone opening the /exec address itself is sent to the survey page.
@@ -161,6 +180,12 @@ function doPost(e) {
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     if (body.action === 'admin') return json_(admin_(body));
+    // Must come before the fallback below, which treats any other action as a submit.
+    if (body.action === 'started') {
+      try { started_(String(body.token || '').trim(), isPreview_(body.preview)); }
+      catch (err2) { console.error('Start not recorded: ' + err2); }
+      return json_({ ok: true });
+    }
     // Older pages post { token, data } with no action.
     return json_(submit_(String(body.token || '').trim(), body.data || {}));
   } catch (err) {
@@ -168,19 +193,83 @@ function doPost(e) {
   }
 }
 
+/** Our own clicks (test emails, "Open their link") carry preview=1 and are never recorded. */
+function isPreview_(v) {
+  return v === true || v === 1 || String(v || '') === '1' || String(v || '').toLowerCase() === 'true';
+}
+
 /** Survey, recipient and saved answers for one link. Email settings never leave the server. */
-function loadForToken_(token) {
+function loadForToken_(token, preview) {
   var found = findToken_(token);
   if (!found) return { view: 'invalid', token: '', survey: null, recipient: null, existing: null };
   var pub = publicSurvey_(found.survey);
   if (found.survey.status !== 'open') return { view: 'closed', token: '', survey: pub, recipient: null, existing: null };
-  return {
+  var out = {
     view: 'form',
     token: token,
     survey: pub,
     recipient: { name: found.recipient.name, email: found.recipient.email, organization: found.recipient.organization },
     existing: readResponse_(found.survey, found.responses, token)
   };
+  // Recording the open must never get in the way of showing the form.
+  if (!preview) {
+    try { recordOpen_(found); } catch (err) { console.error('Open not recorded: ' + err); }
+  }
+  return out;
+}
+
+/* ---------- Link-open tracking ---------- */
+
+/** A cell's real value as a time in ms, or 0 when it's empty or not a date. */
+function cellTime_(v) {
+  if (Object.prototype.toString.call(v) === '[object Date]') return isNaN(v.getTime()) ? 0 : v.getTime();
+  return 0;
+}
+
+/**
+ * Notes that a link's page was loaded: First opened at (once), and Last opened at + Visits when this is a new
+ * visit (the first one, or more than VISIT_GAP_MINUTES after the last). No lock: a rare lost count is fine,
+ * a slow or failed page load is not. Only the cells that change are written, so columns sitting between
+ * them are never touched. Does nothing if the columns aren't there yet.
+ */
+function recordOpen_(found) {
+  var sh = found.recipientsSheet, c = found.cols;
+  if (!c.firstOpened || !c.lastOpened || !c.visits) return;
+  var lo = Math.min(c.firstOpened, c.lastOpened, c.visits);
+  var hi = Math.max(c.firstOpened, c.lastOpened, c.visits);
+  var cur = sh.getRange(found.recipientRow, lo, 1, hi - lo + 1).getValues()[0];
+  var at = function (col) { return cur[col - lo]; };
+  var now = new Date();
+  var changes = [];
+  var first = at(c.firstOpened);
+  if (first === '' || first === null) changes.push([c.firstOpened, now]);
+  var last = cellTime_(at(c.lastOpened));
+  if (!last || now.getTime() - last > VISIT_GAP_MINUTES * 60000) {
+    changes.push([c.lastOpened, now]);
+    changes.push([c.visits, (parseInt(at(c.visits), 10) || 0) + 1]);
+  }
+  if (!changes.length) return;
+  changes.sort(function (a, b) { return a[0] - b[0]; });
+  // One write per run of side-by-side columns; with the standard layout that is a single write.
+  var run = [changes[0]];
+  var flush = function () {
+    sh.getRange(found.recipientRow, run[0][0], 1, run.length).setValues([run.map(function (x) { return x[1]; })]);
+  };
+  for (var i = 1; i < changes.length; i++) {
+    if (changes[i][0] === run[run.length - 1][0] + 1) run.push(changes[i]);
+    else { flush(); run = [changes[i]]; }
+  }
+  flush();
+}
+
+/** Notes the first answer change for a link. Sets Started at once; never saves answers or sends anything. */
+function started_(token, preview) {
+  if (preview) return;
+  var found = findToken_(token);
+  if (!found || found.survey.status !== 'open') return;
+  var c = found.cols;
+  if (!c.started || String(found.line[c.started - 1] || '').trim() !== '') return;
+  found.recipientsSheet.getRange(found.recipientRow, c.started).setValue(new Date());
 }
 
 function publicSurvey_(def) {
@@ -544,7 +633,10 @@ function sendTest_(who, body) {
       body: '(Test: this is what ' + (ccs[0] ? ccs[0].name || ccs[0].email : 'a CC') + ' at ' + who_ + ' would get.)\n\n' + m.body });
     log.push([new Date(), def.title, 'fyi test', who.email, snd.from, who.email, sample.organization || '', 'Sent']);
   } else {
-    var e = renderEmail_(def, tpl, sendVars_(def, sample, snd));
+    // The test uses a real person's link, marked as a preview so our own click isn't counted as theirs.
+    var testVars = sendVars_(def, sample, snd);
+    testVars.link = previewLink_(testVars.link);
+    var e = renderEmail_(def, tpl, testVars);
     gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: who.email,
       subject: '[Test] ' + e.subject,
       body: '(Test: this is what ' + who_ + ' would get. Their link works, so don\'t submit through it.)\n\n' + e.body });
@@ -755,6 +847,11 @@ function linkFor_(token, base) {
   return token && base ? base + '?d=' + token : '';
 }
 
+/** A link marked as a preview: opening it or starting answers isn't tracked. Only for test emails. */
+function previewLink_(link) {
+  return link ? link + (link.indexOf('?') === -1 ? '?' : '&') + 'preview=1' : '';
+}
+
 function readRecipients_(s) {
   var sh = sheetById_(s.recipientsId);
   if (!sh || sh.getLastRow() < 2) return [];
@@ -765,13 +862,15 @@ function readRecipients_(s) {
     var get = function (k) { return c[k] ? String(r[c[k] - 1]).trim() : ''; };
     return { token: get('token'), organization: get('organization'), name: get('name'), email: get('email'),
       link: linkFor_(get('token'), base), status: get('status'), submitted: get('submitted'), invited: get('invited'), reminded: get('reminded'),
-      cc: get('cc'), fyi: get('fyi') };
+      cc: get('cc'), fyi: get('fyi'),
+      firstOpened: get('firstOpened'), lastOpened: get('lastOpened'), visits: get('visits'), started: get('started') };
   }).filter(function (r) { return r.token || r.organization || r.name || r.email; });
 }
 
 /**
  * Replace the recipient list with `rows`. Rows keep their token (so links never change);
  * new rows get one. Removing a row disables its link but keeps any answers in Responses.
+ * Columns the page doesn't send (Invited at, the link-open tracking columns, your own) are kept as they are.
  */
 function saveRecipients_(s, rows) {
   var sh = sheetById_(s.recipientsId);
@@ -780,8 +879,14 @@ function saveRecipients_(s, rows) {
     var bad = parseCc(r.cc).bad;
     if (bad.length) throw new Error('Check the CC for ' + (r.organization || r.name || 'a row') + ': "' + bad[0] + '" isn\'t an email.');
   });
-  ['token', 'organization', 'name', 'email', 'link', 'status', 'submitted', 'invited', 'reminded', 'cc', 'fyi'].forEach(function (k, i) {
-    if (!c[k]) { var col = sh.getLastColumn() + 1; sh.getRange(1, col).setValue(RECIPIENT_HEADERS[i]).setFontWeight('bold'); c[k] = col; }
+  ['token', 'organization', 'name', 'email', 'link', 'status', 'submitted', 'invited', 'reminded', 'cc', 'fyi',
+    'firstOpened', 'lastOpened', 'visits', 'started'].forEach(function (k, i) {
+    if (!c[k]) {
+      var col = sh.getLastColumn() + 1;
+      growGrid_(sh, col);
+      sh.getRange(1, col).setValue(RECIPIENT_HEADERS[i]).setFontWeight('bold');
+      c[k] = col;
+    }
   });
   var width = sh.getLastColumn();
   var old = {};
@@ -900,6 +1005,8 @@ function findToken_(token) {
       recipient: { organization: get('organization'), name: get('name'), email: get('email') },
       recipientsSheet: rec,
       recipientRow: r,
+      cols: c,     // column numbers by key, for link-open tracking
+      line: line,  // the row as shown in the Sheet (display text)
       responses: sheetById_(rows[i].responsesId)
     };
   }
@@ -957,12 +1064,18 @@ function headerMap_(sh) {
   return out;
 }
 
+/** Writing past the right edge of a Sheet's grid fails, so add grid columns up to `col` first. */
+function growGrid_(sh, col) {
+  var max = sh.getMaxColumns();
+  if (col > max) sh.insertColumnsAfter(max, col - max);
+}
+
 /** Add any missing headers at the end; returns the header map. */
 function ensureColumns_(sh, headers) {
   var map = headerMap_(sh);
   var next = sh.getLastColumn() + 1;
   headers.forEach(function (h) {
-    if (!map[h]) { sh.getRange(1, next).setValue(h).setFontWeight('bold'); map[h] = next; next++; }
+    if (!map[h]) { growGrid_(sh, next); sh.getRange(1, next).setValue(h).setFontWeight('bold'); map[h] = next; next++; }
   });
   return map;
 }

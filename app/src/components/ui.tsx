@@ -232,6 +232,31 @@ export function ShowingLine({ from, to, total, noun, children }: { from: number;
   );
 }
 
+/* ---------- CountFilters: a summary line whose numbers filter the list below; click again to clear ---------- */
+
+export function CountFilters<T extends string>({ items, value, onChange, label }: {
+  /** `chip` items sit after the line as their own pill, for a filter that isn't one of the running counts. */
+  items: Array<{ value: T; n: number; label: string; chip?: boolean; hint?: string }>;
+  value: T | ''; onChange: (v: T | '') => void; label: string;
+}) {
+  const btn = (it: (typeof items)[number]) => (
+    <button key={it.value} type="button" className={(it.chip ? 'chip-btn' : 'count-filter') + (value === it.value ? ' on' : '')}
+      aria-pressed={value === it.value} title={it.hint} onClick={() => onChange(value === it.value ? '' : it.value)}>
+      <strong>{it.n}</strong> {it.label}
+    </button>
+  );
+  const line = items.filter((i) => !i.chip), chips = items.filter((i) => i.chip);
+  return (
+    <div className="count-filters" role="group" aria-label={label}>
+      <span className="count-line">
+        {line.map((it, i) => <span key={it.value}>{i > 0 && <span className="dot" aria-hidden="true"> · </span>}{btn(it)}</span>)}
+      </span>
+      {chips.map(btn)}
+      {value && <button type="button" className="linkbtn small" onClick={() => onChange('')}>Show everyone</button>}
+    </div>
+  );
+}
+
 /* ---------- DatePicker: the app-wide date control (never a native date input) ---------- */
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];

@@ -7,13 +7,49 @@ import { pageCache, type PageData } from './pageCache';
 import { SendDialog, sendPlan, type SendKind } from './SendDialog';
 import { parseCc } from '../survey/core.js';
 import { Peek, PerPage, ResponseCard, summarizer, usePerPage, type Summary } from './responseView';
-import { CopyButton, copyText, Pagination, PlusIcon, RowMenu, ShowingLine, toast, useConfirm, Chip } from '../components/ui';
+import { CopyButton, copyText, CountFilters, Pagination, PlusIcon, RowMenu, ShowingLine, toast, useConfirm, Chip, type Tone } from '../components/ui';
 
 
 type Row = Pick<RecipientRow, 'token' | 'organization' | 'name' | 'email'> & Partial<RecipientRow> & { key: string; cc: string };
 let n = 0;
 const blank = (): Row => ({ key: 'new' + n++, token: '', organization: '', name: '', email: '', cc: '' });
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Where a person stands after the invite. The furthest stage wins, so someone who answered without us ever
+ * seeing an open (say, from a list that predates tracking) is still Submitted.
+ */
+type Stage = 'nolink' | 'notInvited' | 'invited' | 'opened' | 'started' | 'submitted';
+const RANK: Record<Stage, number> = { nolink: 0, notInvited: 1, invited: 2, opened: 3, started: 4, submitted: 5 };
+/** The chip keeps the wording this screen already used for someone who submitted: Answered. */
+const STAGE: Record<Stage, { label: string; chip: string; tone: Tone }> = {
+  nolink: { label: 'No link yet', chip: 'No link yet', tone: 'info' },
+  notInvited: { label: 'Not invited', chip: 'Not invited', tone: 'quiet' },
+  invited: { label: 'Invited', chip: 'Invited', tone: 'info' },
+  opened: { label: 'Opened', chip: 'Opened', tone: 'info' },
+  started: { label: 'Started', chip: 'Started', tone: 'warning' },
+  submitted: { label: 'Submitted', chip: 'Answered', tone: 'success' },
+};
+export function stageOf(r: Partial<RecipientRow>): Stage {
+  if (r.status === 'Submitted') return 'submitted';
+  if (r.started) return 'started';
+  if (r.firstOpened || r.lastOpened) return 'opened';
+  if (r.invited) return 'invited';
+  return r.token ? 'notInvited' : 'nolink';
+}
+
+/** Filters behind the summary line. Later stages count toward earlier ones, except Invited, which needs a real invite. */
+type StageFilter = 'invited' | 'opened' | 'started' | 'submitted' | 'unopened';
+const STAGE_FILTER: Record<StageFilter, { label: string; test: (r: Partial<RecipientRow>) => boolean }> = {
+  invited: { label: 'invited', test: (r) => !!r.invited },
+  opened: { label: 'opened', test: (r) => RANK[stageOf(r)] >= RANK.opened },
+  started: { label: 'started', test: (r) => RANK[stageOf(r)] >= RANK.started },
+  submitted: { label: 'submitted', test: (r) => stageOf(r) === 'submitted' },
+  unopened: { label: 'invited, not opened', test: (r) => !!r.invited && RANK[stageOf(r)] < RANK.opened },
+};
+
+/** Our own look at someone's link: the page shows a banner and nothing is tracked. Never used for links we copy or send. */
+const previewLink = (link: string) => link + (link.includes('?') ? '&' : '?') + 'preview=1';
 
 /**
  * Rows pasted from a spreadsheet, tab-separated: Organization, Name, Email, then an optional CC column
@@ -44,6 +80,7 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const [message, setMessage] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null);
   const [copied, setCopied] = useState('');
   const [filter, setFilter] = useState('');
+  const [stage, setStage] = useState<StageFilter | ''>('');
   const [page, setPage] = useState(1);
   const [sending, setSending] = useState<SendKind | null>(null);
   const [answers, setAnswers] = useState<Map<string, Summary>>(new Map());
@@ -116,8 +153,22 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const pendingFyi = sendPlan(fullRows, 'fyi').go.length;
   const allLinks = () => [[orgLabel, 'Name', 'Email', 'Link'].join('\t'), ...rows.filter((r) => r.link).map((r) => [r.organization, r.name, r.email, r.link].join('\t'))].join('\n');
   const q = filter.trim().toLowerCase();
-  const shown = q ? rows.filter((r) => [r.organization, r.name, r.email, r.cc].some((x) => x.toLowerCase().includes(q))) : rows;
+  // The stage filter and the search box work together; paging and Copy list follow both.
+  const staged = stage ? rows.filter(STAGE_FILTER[stage].test) : rows;
+  const shown = q ? staged.filter((r) => [r.organization, r.name, r.email, r.cc].some((x) => x.toLowerCase().includes(q))) : staged;
   const submitted = rows.filter((r) => r.status === 'Submitted').length;
+  const counts = (Object.keys(STAGE_FILTER) as StageFilter[]).map((k) => ({
+    value: k, n: rows.filter(STAGE_FILTER[k].test).length, label: STAGE_FILTER[k].label, chip: k === 'unopened',
+    hint: k === 'unopened' ? 'Got an invite, and their link hasn\'t been opened yet' : undefined,
+  }));
+  /** The people showing now (filter and search, every page) as rows to paste into a spreadsheet. No links. */
+  const listText = () => [[orgLabel, 'Name', 'Email', 'Stage', 'Last opened'].join('\t'),
+    ...shown.filter((r) => r.organization || r.name || r.email)
+      .map((r) => [r.organization, r.name, r.email, STAGE[stageOf(r)].label, r.lastOpened || ''].map((x) => x.replace(/[\t\r\n]+/g, ' ')).join('\t'))].join('\n');
+  const copyList = async () => {
+    const count = shown.filter((r) => r.organization || r.name || r.email).length;
+    if (await copyText(listText())) toast(`Copied ${count} ${count === 1 ? 'person' : 'people'}. Paste into a spreadsheet.`);
+  };
   const size = per || shown.length || 1;
   const pages = Math.max(1, Math.ceil(shown.length / size));
   const cur = Math.min(page, pages);
@@ -160,10 +211,12 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
         </div>
       </details>
 
+      <CountFilters label="Filter by stage" items={counts} value={stage} onChange={(v) => { setStage(v); setPage(1); }} />
       <ShowingLine from={shown.length ? (cur - 1) * size + 1 : 0} to={(cur - 1) * size + slice.length} total={shown.length} noun={['person', 'people']}>
         <span className="spacer" />
         {rows.length > 8 && <input className="filter" type="search" placeholder="Filter by name, email or organization" aria-label="Filter" value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }} />}
         <PerPage value={per} onChange={(v) => { setPer(v); setPage(1); }} />
+        <RowMenu label="More actions for this list" items={[{ label: 'Copy list', onClick: copyList, disabled: !shown.length }]} />
       </ShowingLine>
 
       <div className="table-wrap">
@@ -178,24 +231,23 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
                 <td><input value={r.cc} onChange={(e) => upd(r.key, { cc: e.target.value })} aria-label="CC" placeholder="Name <email>; …"
                   className={parseCc(r.cc).bad.length ? 'bad' : ''} title={r.fyi ? `FYI sent ${r.fyi}` : r.cc} /></td>
                 <td><Peek label={`${r.organization || r.name}: status details`} content={
-                  r.status === 'Submitted' && answers.get(r.token) ? <ResponseCard s={answers.get(r.token)!} compact /> : <StatusCard r={r} />
-                }>{r.status === 'Submitted' ? <Chip tone="success">Answered</Chip>
-                  : r.reminded ? <Chip tone="warning">Reminded</Chip>
-                  : r.invited ? <Chip tone="info">Invited</Chip>
-                  : r.token ? <Chip>Not sent</Chip> : <Chip tone="info">No link yet</Chip>}</Peek></td>
+                  r.status === 'Submitted' && answers.get(r.token)
+                    ? <><ResponseCard s={answers.get(r.token)!} compact /><StatusCard r={r} answered /></>
+                    : <StatusCard r={r} />
+                }><Chip tone={STAGE[stageOf(r)].tone}>{STAGE[stageOf(r)].chip}</Chip></Peek></td>
                 <td>{r.link ? <CopyButton value={r.link} text="Copy link" what={`link for ${r.organization || r.name}`} /> : <span className="hint cell-hint">After saving</span>}</td>
                 <td className="cell-menu"><RowMenu label={`Actions for ${r.organization || r.name || 'this row'}`} items={[
-                  ...(r.link ? [{ label: 'Open their link', onClick: () => window.open(r.link, '_blank', 'noopener') }] : []),
+                  ...(r.link ? [{ label: 'Open their link', onClick: () => window.open(previewLink(r.link!), '_blank', 'noopener') }] : []),
                   { label: 'Remove', danger: true, onClick: () => remove(r) },
                 ]} /></td>
               </tr>
             ))}
           </tbody>
         </table>
-        {shown.length === 0 && <div className="empty-state inset">{rows.length ? <><strong>No matches</strong><span>Nobody matches "{filter}".</span></> : <><strong>No recipients yet</strong><span>Paste rows from a spreadsheet, or add people one at a time.</span></>}</div>}
+        {shown.length === 0 && <div className="empty-state inset">{rows.length ? <><strong>No matches</strong><span>{stage ? `Nobody is ${STAGE_FILTER[stage].label}` : 'Nobody matches'}{q ? `${stage ? ' and matches' : ''} "${filter}"` : ''}.</span></> : <><strong>No recipients yet</strong><span>Paste rows from a spreadsheet, or add people one at a time.</span></>}</div>}
       </div>
       <div className="table-foot">
-        <button className="btn soft small" type="button" onClick={() => { setRows([...rows, blank()]); setFilter(''); setPage(per ? Math.ceil((rows.length + 1) / per) : 1); }}><PlusIcon />Add person</button>
+        <button className="btn soft small" type="button" onClick={() => { setRows([...rows, blank()]); setFilter(''); setStage(''); setPage(per ? Math.ceil((rows.length + 1) / per) : 1); }}><PlusIcon />Add person</button>
         <span className="spacer" />
         <Pagination page={cur} pages={pages} onPage={setPage} />
       </div>
@@ -207,18 +259,32 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   );
 }
 
-/** Hover card for someone who hasn't answered: where they are in the outreach. */
-function StatusCard({ r }: { r: Row }) {
+/**
+ * Hover card: where someone is in the outreach (invite, reminder, link opens, start, CCs).
+ * `answered` is the short version shown under a person's answers.
+ */
+function StatusCard({ r, answered }: { r: Row; answered?: boolean }) {
   const cc = parseCc(r.cc).list;
+  const visits = Number(r.visits) || 0;
   const lines: Array<[string, string]> = [
     ['Invited', r.invited || (r.token ? 'Not yet' : 'No link yet. Save the list to make one.')],
     ...(r.reminded ? [['Reminded', r.reminded] as [string, string]] : []),
+    ['First opened', r.firstOpened || 'Not yet'],
+    ['Last opened', r.lastOpened || 'Not yet'],
+    ['Visits', String(visits)],
+    ['Started', r.started || 'Not yet'],
     ...(cc.length ? [['CC (FYI)', cc.map((p) => p.name || p.email).join(', ') + (r.fyi ? ` · sent ${r.fyi}` : '')] as [string, string]] : []),
   ];
   return (
-    <div className="resp-card compact">
-      <div className="resp-head"><strong>{r.organization || r.name}</strong><span className="hint">No answer yet</span></div>
+    <div className={'resp-card compact' + (answered ? ' track-only' : '')}>
+      {!answered && <div className="resp-head"><strong>{r.organization || r.name}</strong><span className="hint">No answer yet</span></div>}
       <dl className="resp-facts">{lines.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+      {!answered && (
+        <p className="hint track-help">
+          Opened isn't proof a person read it: email security tools can open links. Started and Submitted are the reliable signals.
+          Not opened doesn't mean not received. A forwarded link counts on the original person's row.
+        </p>
+      )}
     </div>
   );
 }

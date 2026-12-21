@@ -548,3 +548,195 @@ test('one call loads a whole admin screen, and saves show up right away despite 
   const r = admin('saveRecipients', { id: 'yellow-signup', rows: [...p.rows, { organization: 'Weld', name: 'Fred', email: 'fred@weld.org' }] });
   assert.equal(r.surveys.find((x) => x.id === 'yellow-signup').recipients, 2);
 });
+
+/* ---------- Link-open tracking ---------- */
+
+const TRACK = ['First opened at', 'Last opened at', 'Visits', 'Started at'];
+/** The Billings row of the Districts tab, by header. */
+function billings(ss) {
+  const t = ss.getSheetByName('Districts').table();
+  return Object.fromEntries(t[0].map((k, i) => [k, t[1][i] ?? '']));
+}
+function setCell(ss, header, value, row = 2) {
+  const sh = ss.getSheetByName('Districts');
+  sh.set(row, sh.table()[0].indexOf(header) + 1, value);
+}
+const minutesAgo = (m) => new Date(Date.now() - m * 60000);
+
+test('setup adds the tracking columns to existing lists, and new surveys get them', () => {
+  const { ss, admin } = setup();
+  const head = ss.getSheetByName('Districts').table()[0];
+  assert.deepEqual(head.slice(-4), TRACK);
+  assert.deepEqual(billings(ss)['Visits'], '');
+  assert.equal(admin('save', { survey: { id: 'new-one', title: 'New one', status: 'open', sections: [] } }).ok, true);
+  assert.deepEqual(ss.getSheetByName('New one · Recipients').table()[0].slice(-4), TRACK);
+});
+
+test('load records first opened, last opened and visits; a new visit only after 30 minutes', () => {
+  const { ss, gs } = setup();
+  assert.equal(gs.get({ api: 'load', d: TOKEN }).view, 'form');
+  let b = billings(ss);
+  assert.ok(b['First opened at'] instanceof Date && b['Last opened at'] instanceof Date);
+  assert.ok(Date.now() - b['First opened at'].getTime() < 5000);
+  assert.equal(b['Visits'], 1);
+  assert.equal(b['Started at'], '');
+
+  // Reloading 10 minutes later is the same visit: nothing changes.
+  const first = minutesAgo(10);
+  setCell(ss, 'First opened at', first); setCell(ss, 'Last opened at', first);
+  gs.get({ api: 'load', d: TOKEN });
+  b = billings(ss);
+  assert.equal(b['Visits'], 1);
+  assert.equal(b['Last opened at'].getTime(), first.getTime());
+
+  // 31 minutes after the last one, it's a new visit. First opened never moves.
+  const earlier = minutesAgo(31);
+  setCell(ss, 'First opened at', earlier); setCell(ss, 'Last opened at', earlier);
+  gs.get({ api: 'load', d: TOKEN });
+  b = billings(ss);
+  assert.equal(b['Visits'], 2);
+  assert.equal(b['First opened at'].getTime(), earlier.getTime());
+  assert.ok(Date.now() - b['Last opened at'].getTime() < 5000);
+
+  // The times are compared as real dates: text in the cell counts as "never opened" instead of breaking.
+  setCell(ss, 'Last opened at', 'yesterday-ish');
+  assert.equal(gs.get({ api: 'load', d: TOKEN }).view, 'form');
+  assert.equal(billings(ss)['Visits'], 3);
+});
+
+test('a preview, a closed survey and an invalid token record nothing', () => {
+  const { ss, gs, admin } = setup();
+  const before = JSON.stringify(ss.getSheetByName('Districts').table());
+  assert.equal(gs.get({ api: 'load', d: TOKEN, preview: '1' }).view, 'form');
+  assert.equal(gs.get({ api: 'load', d: 'abcdef1234567890' }).view, 'invalid');
+  const s = admin('get', { id: 'yellow-signup' }).survey;
+  s.status = 'closed';
+  admin('save', { survey: s });
+  assert.equal(gs.get({ api: 'load', d: TOKEN }).view, 'closed');
+  assert.deepEqual(gs.post({ action: 'started', token: TOKEN }), { ok: true });
+  assert.equal(JSON.stringify(ss.getSheetByName('Districts').table()), before);
+});
+
+test('missing tracking columns never break the load', () => {
+  const { ss, gs } = setup();
+  setCell(ss, 'Visits', '', 1); // one header gone: skip quietly
+  assert.equal(gs.get({ api: 'load', d: TOKEN }).view, 'form');
+  assert.equal(billings(ss)['First opened at'], '');
+  TRACK.filter((h) => h !== 'Visits').forEach((h) => setCell(ss, h, '', 1)); // all gone
+  const b = gs.get({ api: 'load', d: TOKEN });
+  assert.equal(b.view, 'form');
+  assert.equal(b.existing.role, 'Director');
+  assert.deepEqual(gs.post({ action: 'started', token: TOKEN }), { ok: true });
+  assert.equal(ss.getSheetByName('Districts').table()[0].length, 7);
+});
+
+test('a failure while recording the open still loads the form', () => {
+  const { ss, gs } = setup();
+  ss.getSheetByName('Districts').maxCols = 8; // the write to Last opened at / Visits now fails
+  const b = gs.get({ api: 'load', d: TOKEN });
+  assert.equal(b.view, 'form');
+  assert.equal(b.recipient.organization, 'Billings Public Schools');
+});
+
+test('tracking writes only its own cells, even with another column in between', () => {
+  const { ss, gs } = setup();
+  const sh = ss.getSheetByName('Districts');
+  const at = sh.table()[0].indexOf('Visits') + 1;
+  // Someone drags their own column between Last opened at and Visits.
+  sh.set(1, at, 'My notes'); sh.set(2, at, 'keep me');
+  sh.set(1, at + 1, 'Visits'); sh.set(1, at + 2, 'Started at');
+  gs.get({ api: 'load', d: TOKEN });
+  gs.post({ action: 'started', token: TOKEN });
+  const b = billings(ss);
+  assert.equal(b['My notes'], 'keep me');
+  assert.equal(b['Visits'], 1);
+  assert.ok(b['First opened at'] instanceof Date && b['Last opened at'] instanceof Date && b['Started at'] instanceof Date);
+});
+
+test('started is set once, ignores previews and never submits', () => {
+  const { ss, gs } = setup();
+  const responses = JSON.stringify(ss.getSheetByName('Responses').table());
+  assert.deepEqual(gs.post({ action: 'started', token: TOKEN, preview: true }), { ok: true });
+  assert.deepEqual(gs.post({ action: 'started', token: TOKEN, preview: '1' }), { ok: true });
+  assert.equal(billings(ss)['Started at'], '');
+
+  // Extra fields (even answers) are ignored: this never saves a response or sends email.
+  assert.deepEqual(gs.post({ action: 'started', token: TOKEN, preview: false, data: goodAnswers }), { ok: true });
+  assert.ok(billings(ss)['Started at'] instanceof Date);
+  const when = minutesAgo(90);
+  setCell(ss, 'Started at', when);
+  assert.deepEqual(gs.post({ action: 'started', token: TOKEN }), { ok: true });
+  assert.equal(billings(ss)['Started at'].getTime(), when.getTime(), 'set once');
+
+  assert.deepEqual(gs.post({ action: 'started', token: 'nope' }), { ok: true });
+  assert.deepEqual(gs.post({ action: 'started' }), { ok: true });
+  assert.equal(JSON.stringify(ss.getSheetByName('Responses').table()), responses);
+  assert.equal(gs.mail.length, 0);
+  assert.equal(billings(ss)['Visits'], '', 'started alone never counts a visit');
+});
+
+test('recipients: the four tracking values are returned, and saving the list keeps them', () => {
+  const { ss, gs, admin } = setup();
+  gs.get({ api: 'load', d: TOKEN });
+  gs.post({ action: 'started', token: TOKEN });
+  const rows = admin('recipients', { id: 'yellow-signup' }).rows;
+  const r = rows[0];
+  assert.match(r.firstOpened, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(r.lastOpened, r.firstOpened);
+  assert.equal(r.visits, '1');
+  assert.match(r.started, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+
+  const before = billings(ss);
+  // The page only sends these fields back; the tracking columns must survive.
+  const saved = admin('saveRecipients', { id: 'yellow-signup', rows: [
+    { token: r.token, organization: r.organization, name: 'Zach S.', email: r.email, cc: '' },
+    { organization: 'Weld', name: 'Fred', email: 'fred@weld.org' }] }).rows;
+  assert.equal(saved[0].name, 'Zach S.');
+  assert.deepEqual([saved[0].firstOpened, saved[0].lastOpened, saved[0].visits, saved[0].started], [r.firstOpened, r.lastOpened, '1', r.started]);
+  assert.deepEqual([saved[1].firstOpened, saved[1].lastOpened, saved[1].visits, saved[1].started], ['', '', '', '']);
+  const after = billings(ss);
+  TRACK.forEach((h) => assert.deepEqual(after[h], before[h], h));
+  assert.ok(after['First opened at'] instanceof Date, 'still a real date, not text');
+});
+
+test('columns are added even when the tab\'s grid is full', () => {
+  const ss = legacySheet();
+  const d = ss.getSheetByName('Districts');
+  d.maxCols = 7;
+  const gs = load(ss);
+  gs.ctx.setupSurveyTool();
+  assert.deepEqual(d.table()[0].slice(-4), TRACK);
+  assert.equal(d.getMaxColumns(), 11);
+  // A list that never had setup run still gets every column when it's saved.
+  TRACK.forEach((h) => d.set(1, d.table()[0].indexOf(h) + 1, ''));
+  d.maxCols = 7;
+  const key = gs.props.ADMIN_KEY;
+  const rows = gs.post({ action: 'admin', key, op: 'recipients', id: 'yellow-signup' }).rows;
+  const r = gs.post({ action: 'admin', key, op: 'saveRecipients', id: 'yellow-signup', rows });
+  assert.equal(r.ok, true);
+  assert.deepEqual(d.table()[0].slice(-4), TRACK);
+  assert.equal(gs.get({ api: 'load', d: TOKEN }).view, 'form');
+  assert.equal(billings(ss)['Visits'], 1);
+});
+
+test('test emails carry the preview flag; real invites and reminders don\'t', () => {
+  const { gs, g, sender, tokensFor, admin } = withCcs(sendSetup());
+  const rows = admin('recipients', { id: 'yellow-signup' }).rows;
+  const fcLink = rows.find((r) => r.organization === 'Fort Cherry').link;
+  g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  const [test, testFyi] = gs.gmail;
+  assert.ok(test.body.includes(fcLink + '&preview=1'), 'the test uses a real link, marked as a preview');
+  assert.ok(!testFyi.body.includes('?d=') && !testFyi.body.includes('preview'), 'FYIs have no link');
+
+  const both = tokensFor(['Fort Cherry', 'Weld']);
+  assert.equal(g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: both, confirm: 2 }).sent, 2);
+  const real = gs.gmail.slice(2);
+  assert.equal(real.length, 4);
+  assert.ok(real.every((m) => !m.body.includes('preview')));
+  assert.ok(real.find((m) => m.to === 'lindsey@fortcherry.org').body.includes(fcLink + '\n'));
+
+  g('sendTest', { id: 'yellow-signup', kind: 'reminder', ...sender });
+  assert.match(gs.gmail.at(-1).body, /\?d=[a-f0-9]{16}&preview=1/);
+  assert.equal(g('send', { id: 'yellow-signup', kind: 'reminder', ...sender, tokens: both, confirm: 2 }).sent, 2);
+  assert.ok(gs.gmail.slice(-2).every((m) => m.body.includes('?d=') && !m.body.includes('preview')));
+});

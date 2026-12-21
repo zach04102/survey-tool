@@ -27,10 +27,15 @@ export interface SurveyFormProps {
   draftToken?: string;
   submit: (answers: Answers) => Promise<SubmitResult>;
   onDone: (answers: Answers) => void;
+  /**
+   * Called when the person changes an answer for the first time (any input type). Saved answers or a draft
+   * loading don't count. The builder preview leaves this out.
+   */
+  onFirstChange?: () => void;
   networkMessage?: string;
 }
 
-export function SurveyForm({ survey, recipient, existing, draftToken, submit, onDone, networkMessage }: SurveyFormProps) {
+export function SurveyForm({ survey, recipient, existing, draftToken, submit, onDone, onFirstChange, networkMessage }: SurveyFormProps) {
   const start = useMemo(() => initialAnswers(survey, recipient, existing), [survey, recipient, existing]);
   const draft = useMemo(() => (draftToken ? loadDraft(survey.id, draftToken) : null), [survey.id, draftToken]);
   const [answers, setAnswers] = useState<Answers>(() => (draft ? { ...start, ...draft } : start));
@@ -65,6 +70,7 @@ export function SurveyForm({ survey, recipient, existing, draftToken, submit, on
   const fieldById = (id: string) => inputFields(survey).find((f) => f.id === id);
 
   const onChange = (id: string, value: Answers[string]) => {
+    if (!touched.current) onFirstChange?.();
     touched.current = true;
     const next = { ...answers, [id]: value };
     setAnswers(next);
