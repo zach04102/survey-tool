@@ -14,7 +14,7 @@ export interface Variants { default: string; variants: Array<{ when: Rule; text:
 
 export type FieldType =
   | 'text' | 'email' | 'tel' | 'date' | 'textarea'
-  | 'checkboxes' | 'radio' | 'tiles' | 'months'
+  | 'checkboxes' | 'radio' | 'tiles' | 'months' | 'rating'
   | 'note' | 'link';
 
 export interface Option {
@@ -44,6 +44,11 @@ export interface Field {
   options?: Option[];
   /** Link buttons only. */
   url?: string;
+  /** Rating only (always 1 to 5; the answer is "1" to "5"): words under the 1 and the 5. */
+  minLabel?: string;
+  maxLabel?: string;
+  /** Rating only: a score at or below this is low. 1 to 4; 3 when left out. */
+  lowAt?: number;
   showIf?: Rule;
 }
 

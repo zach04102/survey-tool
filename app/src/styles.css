@@ -164,6 +164,16 @@ input:focus-visible, textarea:focus-visible, .choice input:focus-visible + span,
 .choice:has(input:checked) { border-color: var(--primary); background: var(--primary-subtle); box-shadow: inset 0 0 0 1px var(--primary); }
 fieldset.invalid .choice { border-color: color-mix(in srgb, var(--error) 50%, var(--border)); }
 
+/* Rating: five equal buttons in one row, 1 to 5, with optional words under the 1 and the 5 */
+.choices.rating { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.choice.rate { min-height: 48px; padding: 0; align-items: center; justify-content: center; font: 700 18px/1 var(--font-heading); font-variant-numeric: tabular-nums; }
+.choice.rate input { position: absolute; opacity: 0; pointer-events: none; margin: 0; }
+.choice.rate input:focus-visible + span { outline: none; }
+.choice.rate:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.choice.rate:has(input:checked) { color: var(--primary-text); }
+.rating-ends { display: flex; justify-content: space-between; gap: 12px; margin-top: 6px; font-size: 13px; line-height: 18px; color: var(--text-muted); }
+.rating-ends span:last-child { text-align: right; }
+
 /* The two paths: large tiles with an icon and a check badge */
 .choice.big { padding: 16px 40px 16px 14px; align-items: center; gap: 14px; }
 .choice.big input { position: absolute; opacity: 0; pointer-events: none; }

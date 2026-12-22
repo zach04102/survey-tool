@@ -90,6 +90,7 @@ Types:
 | `radio` | Pick one, short choices | `["A", "B"]` |
 | `tiles` | Pick one of 2–4 big choices that steer the rest of the survey | objects, below |
 | `months` | Pick a month (the page adds the year) | `["February", "March"]` |
+| `rating` | A score from 1 to 5 (five buttons in a row) | – (always 1 to 5; don't write options) |
 | `note` | Help text, no answer. `label` is the text | – |
 | `link` | A button to a page (booking page, help article). `label` is the button text, `url` the address | – |
 
@@ -106,6 +107,28 @@ Icons: `calendar`, `video`, `phone`, `mail`, `bus`, `users`, `clock`, `check`, `
 
 For `checkboxes`, `radio` and `months`, an option's value is its text, so rules compare against the exact text.
 
+### Rating (1 to 5)
+
+Use `rating` for "how happy are you?" style questions. It is always 1 to 5, so it takes no `options`. Three optional settings:
+
+| Key | Meaning |
+| --- | --- |
+| `minLabel`, `maxLabel` | Words shown under the 1 and the 5, like `"Not happy"` and `"Very happy"`. |
+| `lowAt` | A score at or below this counts as low. A whole number from 1 to 4; 3 if you leave it out. |
+
+The answer reads "4 out of 5" in the summary, emails and placeholders, and is saved in the Sheet as the number 4, so the team can average the column. The Responses page shows the average and how many scores are low. When it's required and you don't set `requiredMessage`, the message is "Please pick a score."
+
+Follow a rating with an optional paragraph asking why, shown once the rating is answered:
+
+```json
+{ "id": "score", "type": "rating", "label": "How happy are you with UniteGPS?", "short": "Score", "required": true,
+  "requiredMessage": "Please pick a score.", "minLabel": "Not happy", "maxLabel": "Very happy", "lowAt": 3 },
+{ "id": "why", "type": "textarea", "label": "What's the main reason for your score?", "short": "Why", "maxLength": 1000,
+  "showIf": { "match": "all", "conds": [ { "field": "score", "op": "answered" } ] } }
+```
+
+Rules on a rating use `is`, `isNot`, `answered` or `empty`, and the `value` is `"1"` to `"5"` (the number 4 works too). To ask something only of unhappy people, use `"match": "any"` with one `is` condition per low score.
+
 ## Rules (`showIf`)
 
 ```json
@@ -113,7 +136,7 @@ For `checkboxes`, `radio` and `months`, an option's value is its text, so rules 
 ```
 
 - `match`: `"all"` or `"any"`.
-- `op`: `is`, `isNot` (radio, tiles, months, text); `includes`, `notIncludes` (checkboxes); `startsWith` (e.g. month starts with "June"); `answered`, `empty` (no `value`).
+- `op`: `is`, `isNot` (radio, tiles, months, rating, text); `includes`, `notIncludes` (checkboxes); `startsWith` (e.g. month starts with "June"); `answered`, `empty` (no `value`).
 - `field` must be the `id` of a question that comes **earlier** in the survey. `value` must match an option exactly: the tile `value`, or the choice text.
 - Hidden answers are cleared when saved, so follow-ups ("What's not working?") are safe.
 
@@ -123,7 +146,7 @@ These work in `heading`, `intro`, the finish screen and emails:
 
 - `{organization}`, `{name}`, `{email}`: from the recipient list.
 - `{deadline}`: shown like "April 1".
-- `{questionId}`: that answer, readable. Tiles show their label, months get the year ("March 2027").
+- `{questionId}`: that answer, readable. Tiles show their label, months get the year ("March 2027"), a rating reads "4 out of 5".
 
 An answer wins over the recipient value with the same name, so a `name` question beats the list's name.
 
@@ -153,12 +176,15 @@ An answer wins over the recipient value with the same name, so a `name` question
     "body": { "default": "Hi {name},\n\nThanks for ...\n\nThanks,\nThe UniteGPS team", "variants": [] },
     "includeSummary": true, "fromName": "UniteGPS", "replyTo": "support@unitegps.com"
   },
-  "notification": { "enabled": true, "to": "zach@unitegps.com", "subject": "Feedback: {organization} ({rating})" }
+  "notification": { "enabled": true, "to": "zach@unitegps.com", "subject": "Feedback: {organization} ({rating})" },
+  "invite": { "subject": "A quick question for {organization}", "body": "Hi {name},\n\nCould you answer a few quick questions? It takes about 3 minutes:\n{link}\n\nThanks,\n{sender}" },
+  "reminder": { "subject": "Reminder: a quick question for {organization}", "body": "Hi {name},\n\nJust a reminder to answer these few questions:\n{link}\n\nThanks,\n{sender}" }
 }
 ```
 
 - `confirmation` goes to the respondent; `toField` is the id of an email question. Bodies are plain text with `\n` line breaks.
 - `notification` goes to the team and automatically lists every answer plus a link to the Sheet.
+- `invite` and `reminder` (both optional) are the emails the team sends from the Recipients screen. Each is `{ "subject", "body" }`, plain text. The body **must** contain `{link}`, which becomes that person's private link. They can also use `{name}`, `{organization}`, `{deadline}`, `{title}` (the survey title) and `{sender}` (the From name picked when sending). The reminder only goes to people who were invited and haven't answered. Leave them out and the team writes them in the builder.
 - UniteGPS email voice: short sentences, plain words, "Thanks," sign-off. No marketing tone.
 
 ## Good surveys for district contacts
@@ -174,6 +200,7 @@ An answer wins over the recipient value with the same name, so a `name` question
 
 - Every `id` is unique; every input question has a unique `short`.
 - Every rule points at an earlier question, and every rule `value` is one of that question's options.
-- Choice questions have `options`; tiles have 2–4 options with `value`, `label`, `description`.
+- Choice questions have `options`; tiles have 2–4 options with `value`, `label`, `description`. A `rating` has no `options`, and its `lowAt` (if set) is 1, 2, 3 or 4.
+- If you wrote `invite` or `reminder` emails, each body has `{link}`.
 - Placeholders in text refer to real question ids or `organization`/`name`/`email`/`deadline`.
 - The JSON parses: quotes, commas, brackets.

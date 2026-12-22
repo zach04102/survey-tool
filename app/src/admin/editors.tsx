@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import type { Cond, CondOp, Field, FieldType, Option, Rule, Section, Survey, Variants } from '../survey/types';
-import { inputFields, isInput } from '../survey/core.js';
+import { fieldChoices, inputFields, isInput, ratingLowAt, shortLabel } from '../survey/core.js';
 import { ICONS } from '../survey/icons';
-import { fieldId, newField } from './templates';
+import { fieldId, newField, ratingFollowUp } from './templates';
 import { ChevronIcon, PlusIcon, RowMenu, useConfirm } from '../components/ui';
 
 export const TYPE_LABELS: Record<FieldType, string> = {
   text: 'Short text', email: 'Email', tel: 'Phone', date: 'Date', textarea: 'Paragraph',
-  checkboxes: 'Checkboxes', radio: 'Multiple choice', tiles: 'Choice tiles', months: 'Month picker',
+  checkboxes: 'Checkboxes', radio: 'Multiple choice', tiles: 'Choice tiles', months: 'Month picker', rating: 'Rating (1 to 5)',
   note: 'Help text', link: 'Link button',
 };
 const OP_LABELS: Record<CondOp, string> = {
@@ -71,7 +71,12 @@ export function RuleEditor({ survey, rule, onChange, beforeId, label = 'Show onl
   const fields = ruleFields(survey, beforeId);
   const conds = rule?.conds || [];
   const set = (c: Cond[], match = rule?.match || 'all') => onChange(c.length ? { match, conds: c } : undefined);
-  const add = () => { const f = fields[fields.length - 1]; if (f) set([...conds, { field: f.id, op: f.options?.length ? 'is' : 'answered', value: f.options?.[0]?.value || '' }]); };
+  // A rating has no stored options; fieldChoices gives its 1 to 5.
+  const firstCond = (f: Field | undefined): Pick<Cond, 'op' | 'value'> => {
+    const ch = f ? fieldChoices(f) : [];
+    return { op: f?.type === 'checkboxes' ? 'includes' : f?.type === 'rating' ? 'answered' : ch.length ? 'is' : 'answered', value: f?.type === 'rating' ? '' : ch[0]?.value || '' };
+  };
+  const add = () => { const f = fields[fields.length - 1]; if (f) set([...conds, { field: f.id, ...firstCond(f), ...(f.type === 'checkboxes' ? { op: 'is' as CondOp } : {}) }]); };
 
   return (
     <div className="rule">
@@ -88,24 +93,29 @@ export function RuleEditor({ survey, rule, onChange, beforeId, label = 'Show onl
       {conds.map((c, i) => {
         const f = fields.find((x) => x.id === c.field) || inputFields(survey).find((x) => x.id === c.field);
         const needsValue = c.op !== 'answered' && c.op !== 'empty';
+        const choices = f ? fieldChoices(f) : [];
         const ops: CondOp[] = f?.type === 'checkboxes' ? ['includes', 'notIncludes', 'answered', 'empty']
-          : f?.options?.length ? ['is', 'isNot', 'answered', 'empty'] : ['is', 'isNot', 'startsWith', 'answered', 'empty'];
+          : choices.length ? ['is', 'isNot', 'answered', 'empty'] : ['is', 'isNot', 'startsWith', 'answered', 'empty'];
         const upd = (patch: Partial<Cond>) => set(conds.map((x, j) => (j === i ? { ...x, ...patch } : x)));
         return (
           <div className="rule-row" key={i}>
             <select value={c.field} onChange={(e) => {
               const nf = inputFields(survey).find((x) => x.id === e.target.value);
-              upd({ field: e.target.value, op: nf?.type === 'checkboxes' ? 'includes' : nf?.options?.length ? 'is' : 'answered', value: nf?.options?.[0]?.value || '' });
+              upd({ field: e.target.value, ...firstCond(nf) });
             }}>
               {!f && <option value={c.field}>(missing question)</option>}
               {fields.map((x) => <option key={x.id} value={x.id}>{x.short || x.label}</option>)}
             </select>
-            <select value={c.op} onChange={(e) => upd({ op: e.target.value as CondOp })}>
+            <select value={c.op} onChange={(e) => {
+              const op = e.target.value as CondOp;
+              // Switching a rating rule to "is" needs a real score to start from.
+              upd({ op, ...(choices.length && op !== 'answered' && op !== 'empty' && !choices.some((o) => o.value === c.value) ? { value: choices[0].value } : {}) });
+            }}>
               {ops.map((o) => <option key={o} value={o}>{OP_LABELS[o]}</option>)}
             </select>
-            {needsValue && (f?.options?.length
-              ? <select value={c.value || ''} onChange={(e) => upd({ value: e.target.value })}>
-                  {f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            {needsValue && (choices.length
+              ? <select value={c.value || ''} onChange={(e) => upd({ value: e.target.value })} aria-label="Value">
+                  {choices.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
               : <input value={c.value || ''} onChange={(e) => upd({ value: e.target.value })} placeholder="value" />)}
             <Remove onClick={() => set(conds.filter((_, j) => j !== i))} label="Remove condition" />
@@ -205,7 +215,8 @@ export function FieldEditor({ survey, field, onChange, takenIds, locked }: {
             const t = e.target.value as FieldType;
             const fresh = newField(t, takenIds);
             onChange({ ...field, type: t, options: HAS_OPTIONS.includes(t) ? (field.options?.length && HAS_OPTIONS.includes(field.type) && (t === 'tiles') === (field.type === 'tiles') ? field.options : fresh.options) : undefined,
-              url: t === 'link' ? (field.url || fresh.url) : undefined });
+              url: t === 'link' ? (field.url || fresh.url) : undefined,
+              ...(t === 'rating' ? {} : { minLabel: undefined, maxLabel: undefined, lowAt: undefined }) });
           }}>
             {(Object.keys(TYPE_LABELS) as FieldType[]).map((t) => <option key={t} value={t}>{TYPE_LABELS[t]}</option>)}
           </select>
@@ -218,6 +229,20 @@ export function FieldEditor({ survey, field, onChange, takenIds, locked }: {
       {field.type === 'link' && <TextIn label="Link address" value={field.url} onChange={(v) => set({ url: v })} placeholder="https://" />}
       {input && <TextIn label="Help text under the question" value={field.hint} onChange={(v) => set({ hint: v })} />}
       {HAS_OPTIONS.includes(field.type) && <OptionsEditor field={field} onChange={(o) => set({ options: o })} />}
+      {field.type === 'rating' && (
+        <>
+          <div className="ed-grid two">
+            <TextIn label="Words under the 1" value={field.minLabel} placeholder="Not happy" onChange={(v) => set({ minLabel: v || undefined })} />
+            <TextIn label="Words under the 5" value={field.maxLabel} placeholder="Very happy" onChange={(v) => set({ maxLabel: v || undefined })} />
+          </div>
+          <label className="ed-field"><span className="ed-label">Counts as low</span>
+            <select value={ratingLowAt(field)} onChange={(e) => set({ lowAt: +e.target.value })}>
+              <option value={1}>1</option><option value={2}>2 or lower</option><option value={3}>3 or lower</option><option value={4}>4 or lower</option>
+            </select>
+            <span className="ed-hint">The score is always 1 to 5. Low scores are counted on the Responses page.</span>
+          </label>
+        </>
+      )}
 
       <RuleEditor survey={survey} rule={field.showIf} beforeId={field.id} onChange={(r) => set({ showIf: r })} />
 
@@ -228,7 +253,7 @@ export function FieldEditor({ survey, field, onChange, takenIds, locked }: {
             <div className="advanced">
               <TextIn label="Short label" value={field.short} placeholder={field.label}
                 hint="Used for the Sheet column, the summary and emails. Changing it later starts a new column." onChange={(v) => set({ short: v })} />
-              {field.required && <TextIn label="Message when it's missing" value={field.requiredMessage} placeholder="Please fill this in." onChange={(v) => set({ requiredMessage: v })} />}
+              {field.required && <TextIn label="Message when it's missing" value={field.requiredMessage} placeholder={field.type === 'rating' ? 'Please pick a score.' : 'Please fill this in.'} onChange={(v) => set({ requiredMessage: v })} />}
               {textLike && (
                 <label className="ed-field"><span className="ed-label">Character limit</span>
                   <input type="number" min={1} max={5000} value={field.maxLength || ''} onChange={(e) => set({ maxLength: e.target.value ? Math.max(1, +e.target.value) : undefined })} /></label>
@@ -321,7 +346,10 @@ export function SectionEditor({ survey, section, onChange, onMove, onRemove, fir
         <div className="add-types">
           {(Object.keys(TYPE_LABELS) as FieldType[]).map((t) => (
             <button type="button" key={t} className="btn outline small" onClick={() => {
-              const nf = newField(t, taken); setFields([...section.fields, nf]); setOpenField(nf.id); setAdding(false);
+              const nf = newField(t, taken);
+              // A rating comes with an optional "why?" question right after it; it can be edited or deleted like any other.
+              const extra = t === 'rating' ? [ratingFollowUp(nf.id, taken, new Set(inputFields(survey).map((x) => shortLabel(x))))] : [];
+              setFields([...section.fields, nf, ...extra]); setOpenField(nf.id); setAdding(false);
             }}>{TYPE_LABELS[t]}</button>
           ))}
           <button type="button" className="linkbtn small" onClick={() => setAdding(false)}>Cancel</button>

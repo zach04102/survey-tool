@@ -12,6 +12,7 @@
  *   <survey> Recipients — Token | Organization | Name | Email | Link | Status | Submitted at | Invited at | Reminded at | CC | FYI sent at
  *                         | First opened at | Last opened at | Visits | Started at
  *   <survey> Responses  — Submitted at | Updated at | Token | <org label> | one column per question
+ * A rating question (1 to 5) is saved as a real number, so AVERAGE and other formulas work on its column.
  * Link-open tracking (the last four Recipients columns): First opened at is set the first time the link's page
  * loads, Last opened at and Visits on each visit (a new visit = more than 30 minutes after the last one), and
  * Started at on the first answer change. Nothing is recorded for a survey that isn't Open, an invalid link, or
@@ -319,6 +320,8 @@ function writeResponse_(survey, found, token, answers) {
     if (!c) return;
     var shownNow = fieldShown(survey, f, answers);
     var v = shownNow ? answers[f.id] : (isListField(f) ? [] : '');
+    // A rating is saved as a real number (4, not the text '4), so formulas like AVERAGE work.
+    if (f.type === 'rating') { values[c - 1] = ratingValue(v) ? Number(ratingValue(v)) : ''; return; }
     var text = Array.isArray(v) ? v.map(function (x) { return optionLabel(f, x); }).join(', ')
       : (f.type === 'tiles' || f.type === 'radio') ? optionLabel(f, v) : String(v || '');
     values[c - 1] = asText_(text);
@@ -354,6 +357,8 @@ function readResponse_(survey, sh, token) {
     if (isListField(f)) {
       var parts = text ? splitList_(f, text) : [];
       out[f.id] = parts.map(function (label) { return valueForLabel_(f, label); });
+    } else if (f.type === 'rating') {
+      out[f.id] = ratingValue(text);
     } else if (f.type === 'tiles' || f.type === 'radio') {
       out[f.id] = text ? valueForLabel_(f, text) : '';
     } else {
@@ -1139,7 +1144,9 @@ function readSettings_() {
 
 var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-var INPUT_TYPES = ['text', 'email', 'tel', 'date', 'textarea', 'checkboxes', 'radio', 'tiles', 'months'];
+var INPUT_TYPES = ['text', 'email', 'tel', 'date', 'textarea', 'checkboxes', 'radio', 'tiles', 'months', 'rating'];
+/** A rating is always 1 to 5. The answer is the string "1" to "5". */
+var RATING_VALUES = ['1', '2', '3', '4', '5'];
 
 /** Fields that hold an answer (help text and link buttons don't). */
 function isInput(field) {
@@ -1164,6 +1171,59 @@ function findField(survey, id) {
   var all = allFields(survey);
   for (var i = 0; i < all.length; i++) if (all[i].id === id) return all[i];
   return null;
+}
+
+// ---------- Choices and ratings ----------
+
+/** The choices a field accepts: 1 to 5 for a rating (nothing is stored on the field), otherwise its options. */
+function fieldChoices(field) {
+  if (field && field.type === 'rating') return RATING_VALUES.map(function (v) { return { value: v, label: v }; });
+  return (field && field.options) || [];
+}
+
+/** A rating answer as "1" to "5", or '' for anything else (0, 6, 3.5, "abc", a list). */
+function ratingValue(v) {
+  var s = typeof v === 'number' || typeof v === 'string' ? String(v).trim() : '';
+  return RATING_VALUES.indexOf(s) !== -1 ? s : '';
+}
+
+/** A score at or below this is low: the field's lowAt when it is a whole number from 1 to 4, otherwise 3. */
+function ratingLowAt(field) {
+  var n = Number(field && field.lowAt);
+  return n === 1 || n === 2 || n === 3 || n === 4 ? n : 3;
+}
+
+/** Is this one score low for this rating question? Blank and junk values never are. */
+function isLowScore(field, value) {
+  if (!field || field.type !== 'rating') return false;
+  var s = ratingValue(value);
+  return !!s && Number(s) <= ratingLowAt(field);
+}
+
+/** The low ratings in a set of answers, in page order. A rating hidden by a show-if rule is never low. */
+function lowScores(survey, answers) {
+  answers = answers || {};
+  return inputFields(survey).filter(function (f) {
+    return f.type === 'rating' && fieldShown(survey, f, answers) && isLowScore(f, answers[f.id]);
+  }).map(function (f) { return { field: f, value: ratingValue(answers[f.id]) }; });
+}
+
+/**
+ * The numbers behind "Score: 4.2 average · 18 scores · 3 low" for one rating question.
+ * `values` holds one saved answer per response; blanks and junk are left out.
+ * `average` is null when there are no scores (never 0 or NaN); `text` is the average to one decimal.
+ * A later version that keeps several answers per customer only needs to change this function.
+ */
+function ratingStats(field, values) {
+  var count = 0, sum = 0, low = 0;
+  (values || []).forEach(function (v) {
+    var s = ratingValue(v);
+    if (!s) return;
+    count++; sum += Number(s);
+    if (isLowScore(field, s)) low++;
+  });
+  var average = count ? Math.round((sum / count) * 10) / 10 : null;
+  return { count: count, low: low, average: average, text: average === null ? '' : average.toFixed(1) };
 }
 
 // ---------- Rules ----------
@@ -1272,6 +1332,7 @@ function displayValue(field, v) {
   var s = String(v === undefined || v === null ? '' : v);
   if (!s) return '';
   if (field.type === 'tiles' || field.type === 'radio') return optionLabel(field, s);
+  if (field.type === 'rating') return ratingValue(s) ? ratingValue(s) + ' out of 5' : '';
   if (field.type === 'months') { var y = yearFor(s); return y ? s + ' ' + y : s; }
   if (field.type === 'date') return formatDate(s);
   return s;
@@ -1291,10 +1352,12 @@ function cleanAnswers(survey, data) {
   inputFields(survey).forEach(function (f) {
     var v = data[f.id];
     if (isListField(f)) {
-      var allowed = (f.options || []).map(function (o) { return o.value; });
+      var allowed = fieldChoices(f).map(function (o) { return o.value; });
       out[f.id] = (Array.isArray(v) ? v : []).map(String).filter(function (x, i, arr) { return allowed.indexOf(x) !== -1 && arr.indexOf(x) === i; });
+    } else if (f.type === 'rating') {
+      out[f.id] = ratingValue(v);
     } else if (f.type === 'radio' || f.type === 'tiles' || f.type === 'months') {
-      var ok = (f.options || []).some(function (o) { return o.value === v; });
+      var ok = fieldChoices(f).some(function (o) { return o.value === v; });
       out[f.id] = ok ? String(v) : '';
     } else if (f.type === 'date') {
       out[f.id] = /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '';
@@ -1311,7 +1374,7 @@ function fieldError(field, answers) {
   var v = answers[field.id];
   var s = typeof v === 'string' ? v.trim() : '';
   if (field.type === 'email' && s && !EMAIL_RE.test(s)) return 'That email doesn\'t look right.';
-  if (field.required && !hasValue(field, v)) return field.requiredMessage || 'Please fill this in.';
+  if (field.required && !hasValue(field, v)) return field.requiredMessage || (field.type === 'rating' ? 'Please pick a score.' : 'Please fill this in.');
   return '';
 }
 

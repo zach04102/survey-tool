@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { Field, Survey } from '../survey/types';
-import { inputFields, shortLabel } from '../survey/core.js';
-import { Chip } from '../components/ui';
+import { displayValue, inputFields, isLowScore, ratingStats, shortLabel, type RatingStats } from '../survey/core.js';
+import { Chip, type Tone } from '../components/ui';
 
 /**
  * The short view of a response, used by the Responses page cards and the Recipients hover card.
@@ -14,7 +14,8 @@ export interface Summary {
   org: string;
   submitted: string;
   updated: string;
-  items: Array<{ label: string; value: string; kind: 'chip' | 'text' | 'long' }>;
+  /** `tone` is set for a rating chip: warning when the score is low. */
+  items: Array<{ label: string; value: string; kind: 'chip' | 'text' | 'long'; tone?: Tone }>;
 }
 
 export type Table = { headers: string[]; rows: string[][] };
@@ -30,7 +31,7 @@ export function summarizer(survey: Survey | null, table: Table) {
     const ids = typeof v === 'string' ? [v] : v.fields;
     const fs = ids.map((id) => byId.get(id)).filter(Boolean) as Field[];
     const label = typeof v === 'string' ? (fs[0] ? shortLabel(fs[0]) : v) : v.label;
-    const kind: 'chip' | 'text' | 'long' = fs.length === 1 && (fs[0].type === 'tiles' || fs[0].type === 'radio') ? 'chip'
+    const kind: 'chip' | 'text' | 'long' = fs.length === 1 && (fs[0].type === 'tiles' || fs[0].type === 'radio' || fs[0].type === 'rating') ? 'chip'
       : fs.some((f) => f.type === 'textarea') ? 'long' : 'text';
     return { label, fs, idx: fs.map((f) => col(shortLabel(f))), kind };
   });
@@ -40,15 +41,32 @@ export function summarizer(survey: Survey | null, table: Table) {
     submitted: r[col('Submitted at')] || '',
     updated: r[col('Updated at')] || '',
     items: items.map((it) => {
+      let low = false;
       const parts = it.idx.map((i, k) => {
         const raw = i >= 0 ? String(r[i] || '').trim() : '';
         const f = it.fs[k];
+        // The Sheet holds a rating as a number; it reads "2 out of 5" here.
+        if (f?.type === 'rating') { low = low || isLowScore(f, raw); return displayValue(f, raw); }
         // The Sheet holds the option label; show its short form when the survey has one.
         const opt = f?.options?.find((o) => o.label === raw || o.value === raw);
         return opt?.short || raw;
       }).filter(Boolean);
-      return { label: it.label, value: parts.join(' · '), kind: it.kind };
+      return { label: it.label, value: parts.join(' · '), kind: it.kind, ...(it.fs.length === 1 && it.fs[0].type === 'rating' ? { tone: (low ? 'warning' : 'info') as Tone } : {}) };
     }).filter((x) => x.value),
+  });
+}
+
+/**
+ * One entry per rating question: its numbers over every response in the table (not only the ones showing),
+ * and a test for "this response's score is low". The math is ratingStats in core.js.
+ */
+export interface ScoreLine { field: Field; label: string; stats: RatingStats; isLow: (row: string[]) => boolean }
+export function scoreLines(survey: Survey | null, table: Table): ScoreLine[] {
+  if (!survey) return [];
+  return (inputFields(survey) as Field[]).filter((f) => f.type === 'rating').map((f) => {
+    const i = table.headers.indexOf(shortLabel(f));
+    const at = (r: string[]) => (i >= 0 ? String(r[i] ?? '').trim() : '');
+    return { field: f, label: shortLabel(f), stats: ratingStats(f, table.rows.map(at)), isLow: (r: string[]) => isLowScore(f, at(r)) };
   });
 }
 
@@ -75,7 +93,7 @@ export function ResponseCard({ s, compact }: { s: Summary; compact?: boolean }) 
       {short.length > 0 && (
         <dl className="resp-facts">
           {short.map((i) => (
-            <div key={i.label}><dt>{i.label}</dt><dd>{i.kind === 'chip' ? <Chip tone="info">{i.value}</Chip> : i.value}</dd></div>
+            <div key={i.label}><dt>{i.label}</dt><dd>{i.kind === 'chip' ? <Chip tone={i.tone || 'info'}>{i.value}</Chip> : i.value}</dd></div>
           ))}
         </dl>
       )}

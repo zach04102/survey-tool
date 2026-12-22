@@ -30,6 +30,7 @@ Ask Claude for a survey and paste its JSON block into **New survey > Start from:
 ```
 cd app && npm install && npm run dev       # page at http://localhost:5173/survey-tool/
 node scripts/build-gs.mjs && node --test backend/test/backend.test.mjs
+(cd app && npm ci) && node --test backend/test/import.test.mjs   # pasted surveys; needs the app's packages
 node backend/test/server.mjs 8790          # real Code.gs on an in-memory sheet, for browser tests
 ```
 
@@ -52,6 +53,15 @@ Sign-ins last about an hour; after that the page asks you to sign in again.
 The Responses page shows each answer as a card (newest first, no side-scrolling). Recipients shows the same summary when you hover over a district's status. **All answers in the Sheet** has every question.
 
 What the cards show comes from `responseView` in the survey definition: a list of question ids, or `{ "label": "Migration", "fields": ["month", "weeks"] }` to join several into one line. Without it, every question shows. Choice tiles can have a short name for these screens (the "Short name" box under each choice in the editor). Both lists can show 10, 25, 50 or all rows; the choice is remembered in the browser.
+
+## Rating questions (1 to 5)
+
+A **Rating (1 to 5)** question shows five buttons in a row. In the builder you can set the words under the 1 and the 5, and which scores count as low (3 or lower unless you change it). Adding one also adds an optional "What's the main reason for your score?" question right after it, which you can edit or delete.
+
+- The answer reads "4 out of 5" in the summary, emails and placeholders like `{score}`.
+- In the Sheet it is the number 4, so formulas like `AVERAGE` work on the column.
+- The Responses page shows a line per rating question above the cards, like "Score: 4.2 average · 18 scores · 3 low". Click the low count to show only those responses. The average always covers every response. On the cards and the Recipients hover card a rating is a chip, in the warning color when it is low.
+- A rating hidden by a show-if rule is never saved and never counts as low.
 
 ## Link-open tracking (Invited → Opened → Started → Submitted)
 

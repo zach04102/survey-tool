@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { DatePicker } from './ui';
 import type { Answers, Field } from '../survey/types';
-import { yearFor } from '../survey/core.js';
+import { RATING_VALUES, yearFor } from '../survey/core.js';
 import { ICONS } from '../survey/icons';
 
 export interface FieldProps {
@@ -124,6 +124,28 @@ export function FieldView(p: FieldProps) {
           {msg}
         </fieldset>
       );
+
+    case 'rating': {
+      // Five radio inputs in one fieldset: arrow keys move between them and a screen reader says "2 out of 5".
+      const ends: Record<string, string | undefined> = { '1': field.minLabel?.trim(), '5': field.maxLabel?.trim() };
+      return (
+        <fieldset className={cls('field')} ref={(el) => register(field.id, el)}>
+          <legend className={legendCls}>{field.label}</legend>
+          {field.hint && <p className="hint">{field.hint}</p>}
+          <div className="choices rating">
+            {RATING_VALUES.map((n) => (
+              <label className="choice rate" key={n}>
+                <input type="radio" name={field.id} value={n} checked={str(value) === n} onChange={() => onChange(field.id, n)}
+                  aria-label={`${n} out of 5${ends[n] ? `, ${ends[n]}` : ''}`} aria-describedby={error ? `${field.id}-msg` : undefined} />
+                <span aria-hidden="true">{n}</span>
+              </label>
+            ))}
+          </div>
+          {(ends['1'] || ends['5']) && <div className="rating-ends" aria-hidden="true"><span>{ends['1']}</span><span>{ends['5']}</span></div>}
+          {msg}
+        </fieldset>
+      );
+    }
 
     case 'months':
       return (

@@ -260,3 +260,8 @@ table.grid td input.bad { border-color: var(--error); }
 .chip-btn.on { background: var(--primary-subtle); border-color: var(--primary-border); color: var(--primary-text); }
 .chip-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .table-wrap button { white-space: nowrap; }
+
+/* Responses: one line per rating question, "Score: 4.2 average · 18 scores · 3 low" (the low count filters the cards) */
+.score-line { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; font-size: 14px; color: var(--text-muted); margin: 0 0 4px; font-variant-numeric: tabular-nums; }
+.score-line strong { color: var(--text); font-weight: 600; }
+.score-line .count-filters { margin: 0; }

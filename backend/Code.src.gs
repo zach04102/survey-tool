@@ -12,6 +12,7 @@
  *   <survey> Recipients — Token | Organization | Name | Email | Link | Status | Submitted at | Invited at | Reminded at | CC | FYI sent at
  *                         | First opened at | Last opened at | Visits | Started at
  *   <survey> Responses  — Submitted at | Updated at | Token | <org label> | one column per question
+ * A rating question (1 to 5) is saved as a real number, so AVERAGE and other formulas work on its column.
  * Link-open tracking (the last four Recipients columns): First opened at is set the first time the link's page
  * loads, Last opened at and Visits on each visit (a new visit = more than 30 minutes after the last one), and
  * Started at on the first answer change. Nothing is recorded for a survey that isn't Open, an invalid link, or
@@ -319,6 +320,8 @@ function writeResponse_(survey, found, token, answers) {
     if (!c) return;
     var shownNow = fieldShown(survey, f, answers);
     var v = shownNow ? answers[f.id] : (isListField(f) ? [] : '');
+    // A rating is saved as a real number (4, not the text '4), so formulas like AVERAGE work.
+    if (f.type === 'rating') { values[c - 1] = ratingValue(v) ? Number(ratingValue(v)) : ''; return; }
     var text = Array.isArray(v) ? v.map(function (x) { return optionLabel(f, x); }).join(', ')
       : (f.type === 'tiles' || f.type === 'radio') ? optionLabel(f, v) : String(v || '');
     values[c - 1] = asText_(text);
@@ -354,6 +357,8 @@ function readResponse_(survey, sh, token) {
     if (isListField(f)) {
       var parts = text ? splitList_(f, text) : [];
       out[f.id] = parts.map(function (label) { return valueForLabel_(f, label); });
+    } else if (f.type === 'rating') {
+      out[f.id] = ratingValue(text);
     } else if (f.type === 'tiles' || f.type === 'radio') {
       out[f.id] = text ? valueForLabel_(f, text) : '';
     } else {

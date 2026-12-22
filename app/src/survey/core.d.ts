@@ -1,8 +1,16 @@
-import type { Answers, Field, Recipient, Rule, Section, Survey, Variants, Cond } from './types';
+import type { Answers, Field, Option, Recipient, Rule, Section, Survey, Variants, Cond } from './types';
 
 export const MONTH_NAMES: string[];
 export const EMAIL_RE: RegExp;
 export const INPUT_TYPES: string[];
+export const RATING_VALUES: string[];
+export function fieldChoices(field: Field | null | undefined): Option[];
+export function ratingValue(v: unknown): string;
+export function ratingLowAt(field: Field): number;
+export function isLowScore(field: Field, value: unknown): boolean;
+export function lowScores(survey: Survey, answers: Answers): Array<{ field: Field; value: string }>;
+export interface RatingStats { count: number; low: number; average: number | null; text: string }
+export function ratingStats(field: Field, values: unknown[]): RatingStats;
 export function isInput(field: Field): boolean;
 export function isListField(field: Field): boolean;
 export function allFields(survey: Survey): Field[];

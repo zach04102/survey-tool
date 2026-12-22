@@ -740,3 +740,109 @@ test('test emails carry the preview flag; real invites and reminders don\'t', ()
   assert.equal(g('send', { id: 'yellow-signup', kind: 'reminder', ...sender, tokens: both, confirm: 2 }).sent, 2);
   assert.ok(gs.gmail.slice(-2).every((m) => m.body.includes('?d=') && !m.body.includes('preview')));
 });
+
+/* ---------- Rating question (1 to 5) ---------- */
+
+/** Values made inside Code.gs belong to its own sandbox; this copies them so deepEqual can compare them. */
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+/** A small check-in survey: a required rating, a "why?" shown once it's answered, and a rating behind a rule. */
+function checkIn(over = {}) {
+  return {
+    id: 'check-in', title: 'Check-in', status: 'open', brand: 'UniteGPS', heading: 'How are we doing?', intro: 'Hi {name}', orgLabel: 'District',
+    deadline: '', countdown: false, countdownText: '', submitLabel: 'Send', resubmitNotice: '',
+    sections: [{ id: 's1', title: 'Your check-in', fields: [
+      { id: 'score', type: 'rating', label: 'How happy are you?', short: 'Score', required: true, minLabel: 'Not happy', maxLabel: 'Very happy', lowAt: 3 },
+      { id: 'why', type: 'textarea', label: 'Why?', short: 'Why', showIf: { match: 'all', conds: [{ field: 'score', op: 'answered' }] } },
+      { id: 'support', type: 'rating', label: 'And our support?', short: 'Support', showIf: { match: 'all', conds: [{ field: 'score', op: 'is', value: '5' }] } },
+    ] }],
+    done: { heading: 'Thanks', text: { default: 'You said {score}.', variants: [] }, showSummary: true, summaryFields: [], link: { enabled: false, label: '', url: '' }, footer: '' },
+    emails: { confirmation: { enabled: false, toField: '', subject: '', body: { default: '', variants: [] }, includeSummary: true, fromName: '', replyTo: '' },
+      notification: { enabled: true, to: 'team@unitegps.com', subject: 'Check-in: {organization} ({score})' } },
+    messages: { closed: { heading: 'Closed', text: '' }, invalid: { heading: 'Bad link', text: '' } },
+    ...over,
+  };
+}
+
+/** Saves the check-in survey with one recipient per organization name; returns their rows. */
+function checkInSetup(t, orgs = ['Sample District'], over = {}) {
+  const survey = checkIn(over);
+  assert.equal(t.admin('save', { survey }).ok, true);
+  const saved = t.admin('saveRecipients', { id: survey.id, rows: orgs.map((o, i) => ({ organization: o, name: 'Person ' + (i + 1), email: `person${i + 1}@example.org` })) });
+  assert.equal(saved.ok, true, saved.error);
+  return { survey, rows: saved.rows, tab: (kind) => t.ss.getSheetByName('Check-in · ' + kind) };
+}
+
+test('rating: saved as a real number, read back as "1" to "5", and shown as "4 out of 5"', () => {
+  const t = setup();
+  const { gs, admin } = t;
+  const { rows, tab } = checkInSetup(t);
+  const token = rows[0].token;
+  assert.deepEqual(gs.post({ action: 'submit', token, data: { score: '4', why: 'Good support' } }), { ok: true });
+  const table = tab('Responses').table();
+  const cell = table[1][table[0].indexOf('Score')];
+  assert.equal(cell, 4);
+  assert.equal(typeof cell, 'number', 'a number, not the text \'4');
+  assert.equal(gs.get({ api: 'load', d: token }).existing.score, '4');
+  // The team email's subject and list of answers both read "4 out of 5".
+  const note = gs.mail.at(-1);
+  assert.equal(note.subject, 'Check-in: Sample District (4 out of 5)');
+  assert.match(note.body, /Score: 4 out of 5/);
+  assert.equal(admin('responses', { id: 'check-in' }).table.rows[0][table[0].indexOf('Score')], '4');
+  // A number sent by an older page is accepted too, and answering again replaces the score.
+  assert.deepEqual(gs.post({ action: 'submit', token, data: { score: 2 } }), { ok: true });
+  assert.equal(tab('Responses').table()[1][table[0].indexOf('Score')], 2);
+  assert.equal(gs.get({ api: 'load', d: token }).existing.score, '2');
+});
+
+test('rating: 0, 6, 3.5 and "abc" are refused when required', () => {
+  const t = setup();
+  const { rows, tab } = checkInSetup(t);
+  for (const bad of [0, 6, 3.5, 'abc', '0', '6', '3.5', '', ['4'], null]) {
+    const r = t.gs.post({ action: 'submit', token: rows[0].token, data: { score: bad } });
+    assert.equal(r.ok, false, JSON.stringify(bad));
+    assert.match(r.error, /Please pick a score\./);
+  }
+  assert.equal(tab('Responses').table().length, 1, 'nothing was saved');
+  assert.equal(t.gs.mail.length, 0);
+});
+
+test('rating: low scores, and a rating hidden by a rule is never low or saved', () => {
+  const t = setup();
+  const { survey, rows, tab } = checkInSetup(t);
+  const c = t.gs.ctx;
+  const [score, , support] = survey.sections[0].fields;
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => c.isLowScore(score, String(n))), [true, true, true, false, false]);
+  assert.equal(c.isLowScore({ ...score, lowAt: 1 }, '2'), false);
+  assert.equal(c.isLowScore({ ...score, lowAt: 4 }, '4'), true);
+  assert.equal(c.isLowScore({ ...score, lowAt: 9 }, '3'), true, 'a bad lowAt falls back to 3');
+  assert.equal(c.isLowScore(score, ''), false);
+  assert.equal(c.isLowScore({ ...score, type: 'radio' }, '1'), false);
+  // "support" only shows after a 5. With a 2 it is hidden, so its 1 doesn't count and isn't saved.
+  assert.deepEqual(plain(c.lowScores(survey, { score: '2', support: '1' })).map((x) => x.field.id), ['score']);
+  assert.deepEqual(plain(c.lowScores(survey, { score: '5', support: '1' })).map((x) => [x.field.id, x.value]), [['support', '1']]);
+  assert.deepEqual(plain(c.lowScores(survey, { score: '5', support: '5' })), []);
+  assert.equal(support.type, 'rating');
+  t.gs.post({ action: 'submit', token: rows[0].token, data: { score: '2', support: '1' } });
+  const table = tab('Responses').table();
+  assert.equal(table[1][table[0].indexOf('Support')], '');
+  // The choices helper gives a rating its 1 to 5 with nothing stored on the field.
+  assert.deepEqual(plain(c.fieldChoices(score)).map((o) => o.value), ['1', '2', '3', '4', '5']);
+  assert.equal(score.options, undefined);
+  assert.deepEqual(plain(c.fieldChoices({ type: 'radio', options: [{ value: 'A', label: 'A' }] })).map((o) => o.value), ['A']);
+});
+
+test('rating: average and low count for a few scores, none, and blanks', () => {
+  const { gs } = setup();
+  const f = { id: 'score', type: 'rating', label: 'Score', lowAt: 3 };
+  const stats = (v) => { const s = gs.ctx.ratingStats(f, v); return [s.count, s.low, s.average, s.text]; };
+  assert.deepEqual(stats(['5', '4', '4', '2', '5']), [5, 1, 4, '4.0']);
+  assert.deepEqual(stats(['5', '4', '4']), [3, 0, 4.3, '4.3']);
+  assert.deepEqual(stats(['2']), [1, 1, 2, '2.0']);
+  assert.deepEqual(stats([]), [0, 0, null, ''], 'no scores: no average, never 0 or NaN');
+  assert.deepEqual(stats(['', ' ', null, undefined, 'abc', '0', '6']), [0, 0, null, '']);
+  assert.deepEqual(stats(['', '3', '', '5', 4]), [3, 1, 4, '4.0'], 'blanks are left out of the average');
+  assert.deepEqual(stats(['1', '2', '3', '4']).slice(0, 2), [4, 3]);
+  const low1 = gs.ctx.ratingStats({ ...f, lowAt: 1 }, ['1', '2', '3']);
+  assert.equal(low1.low, 1);
+});

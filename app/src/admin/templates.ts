@@ -16,7 +16,7 @@ export function fieldId(label: string, taken: Set<string>): string {
 export function newField(type: Field['type'], taken: Set<string>): Field {
   const labels: Record<Field['type'], string> = {
     text: 'New question', email: 'Email', tel: 'Phone number', date: 'Date', textarea: 'New question',
-    checkboxes: 'Pick any that apply', radio: 'Pick one', tiles: 'Choose one', months: 'Which month?',
+    checkboxes: 'Pick any that apply', radio: 'Pick one', tiles: 'Choose one', months: 'Which month?', rating: 'How are we doing?',
     note: 'Help text shown to everyone.', link: 'Open link',
   };
   const f: Field = { id: '', type, label: labels[type] };
@@ -31,6 +31,19 @@ export function newField(type: Field['type'], taken: Set<string>): Field {
   if (type === 'text') f.maxLength = 200;
   if (type === 'link') f.url = 'https://';
   return f;
+}
+
+/**
+ * The optional "why?" question added right after a new rating. It shows once the rating is answered.
+ * It's an ordinary paragraph question; its short label (the Sheet column) is made unique against `columns`.
+ */
+export function ratingFollowUp(ratingId: string, taken: Set<string>, columns: Set<string>): Field {
+  let short = 'Why';
+  for (let n = 2; columns.has(short); n++) short = `Why ${n}`;
+  return {
+    id: fieldId('why', new Set([...taken, ratingId])), type: 'textarea', label: 'What\'s the main reason for your score?', short, maxLength: 1000,
+    showIf: { match: 'all', conds: [{ field: ratingId, op: 'answered' }] },
+  };
 }
 
 export function newSection(): Section {

@@ -1,0 +1,81 @@
+// Checks pasted surveys (app/src/admin/importSurvey.ts) from Node. It builds that one file with the app's own
+// Vite, so the app's packages must be installed first. Run from the repo root:
+//   (cd app && npm ci) && node --test backend/test/import.test.mjs
+// Kept apart from backend.test.mjs on purpose: the deploy workflows run that file without installing the app.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+
+const app = fileURLToPath(new URL('../../app/', import.meta.url));
+const out = mkdtempSync(join(tmpdir(), 'import-survey-'));
+execFileSync('npx', ['vite', 'build', '--ssr', 'src/admin/importSurvey.ts', '--outDir', out, '--logLevel', 'error'], { cwd: app, stdio: 'inherit' });
+const { importSurvey, ImportError } = await import(pathToFileURL(join(out, 'importSurvey.js')).href);
+test.after(() => rmSync(out, { recursive: true, force: true }));
+
+const base = () => ({
+  title: 'Customer check-in',
+  sections: [{ title: 'Your check-in', fields: [
+    { id: 'score', type: 'rating', label: 'How happy are you with UniteGPS?', short: 'Score', required: true, minLabel: 'Not happy', maxLabel: 'Very happy', lowAt: 3 },
+    { id: 'why', type: 'textarea', label: 'What\'s the main reason for your score?', short: 'Why', showIf: { match: 'all', conds: [{ field: 'score', op: 'answered' }] } },
+  ] }],
+  emails: {
+    invite: { subject: 'Checking in with {organization}', body: 'Hi {name},\n\n{link}\n\nThanks,\n{sender}' },
+    reminder: { subject: 'Checking in again', body: 'Hi {name}, {link}' },
+  },
+});
+const problems = (survey) => {
+  try { importSurvey(JSON.stringify(survey), 'x', ''); return []; }
+  catch (e) { assert.ok(e instanceof ImportError, String(e)); return e.problems; }
+};
+
+test('a pasted rating keeps its labels and low mark, and stores no options', () => {
+  const s = importSurvey('Here you go:\n```json\n' + JSON.stringify(base()) + '\n```', 'check-in', '');
+  assert.equal(s.id, 'check-in');
+  assert.equal(s.status, 'draft');
+  const score = s.sections[0].fields[0];
+  assert.deepEqual(score, { id: 'score', type: 'rating', label: 'How happy are you with UniteGPS?', short: 'Score', required: true, minLabel: 'Not happy', maxLabel: 'Very happy', lowAt: 3 });
+  assert.deepEqual(s.sections[0].fields[1].showIf, { match: 'all', conds: [{ field: 'score', op: 'answered' }] });
+});
+
+test('pasted invite and reminder emails are kept; a survey without them gets none', () => {
+  const s = importSurvey(JSON.stringify(base()), 'check-in', '');
+  assert.deepEqual(s.emails.invite, base().emails.invite);
+  assert.deepEqual(s.emails.reminder, base().emails.reminder);
+  const plain = base(); delete plain.emails;
+  const p = importSurvey(JSON.stringify(plain), 'check-in', '');
+  assert.equal(p.emails.invite, undefined);
+  assert.equal(p.emails.reminder, undefined);
+  assert.equal('invite' in p.emails, false);
+});
+
+test('a bad lowAt is a listed problem', () => {
+  for (const bad of [0, 5, 2.5, 'low', '2.5', -1]) {
+    const s = base(); s.sections[0].fields[0].lowAt = bad;
+    const p = problems(s);
+    assert.equal(p.length, 1, JSON.stringify(bad));
+    assert.match(p[0], /lowAt .* whole number from 1 to 4/);
+  }
+  for (const good of [1, 2, 3, 4, '4']) {
+    const s = base(); s.sections[0].fields[0].lowAt = good;
+    assert.equal(importSurvey(JSON.stringify(s), 'x', '').sections[0].fields[0].lowAt, Number(good));
+  }
+  const none = base(); delete none.sections[0].fields[0].lowAt;
+  assert.equal('lowAt' in importSurvey(JSON.stringify(none), 'x', '').sections[0].fields[0], false);
+});
+
+test('rules that point at a rating accept only 1 to 5, as text or numbers', () => {
+  const withRule = (value, op = 'is') => { const s = base(); s.sections[0].fields[1].showIf = { match: 'all', conds: [{ field: 'score', op, value }] }; return s; };
+  assert.match(problems(withRule('6'))[0], /checks for "6".*is a rating: use 1, 2, 3, 4 or 5/);
+  assert.equal(problems(withRule(6)).length, 1);
+  assert.equal(problems(withRule('0')).length, 1);
+  assert.equal(problems(withRule('happy', 'isNot')).length, 1);
+  assert.equal(problems(withRule('3.5')).length, 1);
+  assert.deepEqual(problems(withRule('2')), []);
+  // A number is fine and is kept as the text the page compares against.
+  assert.deepEqual(importSurvey(JSON.stringify(withRule(4)), 'x', '').sections[0].fields[1].showIf.conds[0], { field: 'score', op: 'is', value: '4' });
+  assert.deepEqual(problems(withRule(5, 'isNot')), []);
+});

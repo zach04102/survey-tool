@@ -3,10 +3,11 @@
  * Forgiving about shape: code fences, missing settings, options written as plain strings.
  * Strict about the things that would break the form: question ids, types, choices, rules.
  */
-import type { Field, FieldType, Option, Rule, Section, Survey, Variants } from '../survey/types';
+import type { Field, FieldType, Option, OutreachEmail, Rule, Section, Survey, Variants } from '../survey/types';
+import { fieldChoices } from '../survey/core.js';
 import { blankSurvey } from './templates';
 
-const TYPES: FieldType[] = ['text', 'email', 'tel', 'date', 'textarea', 'checkboxes', 'radio', 'tiles', 'months', 'note', 'link'];
+const TYPES: FieldType[] = ['text', 'email', 'tel', 'date', 'textarea', 'checkboxes', 'radio', 'tiles', 'months', 'rating', 'note', 'link'];
 const WITH_OPTIONS: FieldType[] = ['checkboxes', 'radio', 'tiles', 'months'];
 const OPS = ['is', 'isNot', 'includes', 'notIncludes', 'startsWith', 'answered', 'empty'];
 
@@ -69,6 +70,15 @@ function normVariants(raw: unknown, fallback: Variants): Variants {
   };
 }
 
+/** The invite or reminder email, kept when the pasted survey has one with a subject or a body. */
+function outreach(emails: Record<string, unknown>, kind: 'invite' | 'reminder'): { invite?: OutreachEmail; reminder?: OutreachEmail } {
+  const o = emails[kind];
+  if (!o || typeof o !== 'object') return {};
+  const e = o as Record<string, unknown>;
+  const mail = { subject: str(e.subject), body: str(e.body) };
+  return mail.subject.trim() || mail.body.trim() ? { [kind]: mail } : {};
+}
+
 /** Pasted text -> a draft survey with the given id. Throws ImportError listing every problem found. */
 export function importSurvey(text: string, id: string, titleOverride: string): Survey {
   const raw = extractJson(text) as Record<string, unknown>;
@@ -100,6 +110,16 @@ export function importSurvey(text: string, id: string, titleOverride: string): S
       if (typeof f.maxLength === 'number') field.maxLength = f.maxLength;
       if (['name', 'email', 'organization'].includes(str(f.prefill))) field.prefill = str(f.prefill) as Field['prefill'];
       if (WITH_OPTIONS.includes(type)) field.options = normOptions(f.options ?? f.choices, type, where, problems);
+      if (type === 'rating') {
+        // Always 1 to 5, so no options are stored. Only the two end labels and the low mark can be set.
+        if (f.minLabel) field.minLabel = str(f.minLabel);
+        if (f.maxLabel) field.maxLabel = str(f.maxLabel);
+        if (f.lowAt !== undefined && f.lowAt !== null && f.lowAt !== '') {
+          const n = typeof f.lowAt === 'number' ? f.lowAt : typeof f.lowAt === 'string' && /^\d+$/.test(f.lowAt.trim()) ? Number(f.lowAt) : NaN;
+          if ([1, 2, 3, 4].includes(n)) field.lowAt = n;
+          else problems.push(`${where} has lowAt "${str(f.lowAt)}". Use a whole number from 1 to 4 (a score at or below it counts as low).`);
+        }
+      }
       const rule = normRule(f.showIf);
       if (rule) field.showIf = rule;
       if (type !== 'note' && type !== 'link') {
@@ -127,8 +147,12 @@ export function importSurvey(text: string, id: string, titleOverride: string): S
     const f = all.find((x) => x.id === c.field);
     if (!f) { problems.push(`${where} depends on "${c.field}", which isn't a question in this survey.`); return; }
     if (!OPS.includes(c.op)) problems.push(`${where} uses an unknown condition "${c.op}".`);
-    if (f.options && ['is', 'isNot', 'includes', 'notIncludes'].includes(c.op) && !f.options.some((o) => o.value === c.value)) {
-      problems.push(`${where} checks for "${c.value}", which isn't a choice of "${f.label}".`);
+    // fieldChoices gives a rating its 1 to 5 (written as text or numbers; both arrive here as text).
+    const choices = f.type === 'rating' ? fieldChoices(f) : f.options;
+    if (choices && ['is', 'isNot', 'includes', 'notIncludes'].includes(c.op) && !choices.some((o) => o.value === c.value)) {
+      problems.push(f.type === 'rating'
+        ? `${where} checks for "${c.value ?? ''}", but "${f.label}" is a rating: use 1, 2, 3, 4 or 5.`
+        : `${where} checks for "${c.value}", which isn't a choice of "${f.label}".`);
     }
   });
   sections.forEach((s) => { check(s.showIf, `Section "${s.title}"`); s.fields.forEach((f) => check(f.showIf, `Question "${f.label}"`)); });
@@ -178,6 +202,8 @@ export function importSurvey(text: string, id: string, titleOverride: string): S
         to: str(rn.to, be.notification.to),
         subject: str(rn.subject, be.notification.subject),
       },
+      ...outreach(re, 'invite'),
+      ...outreach(re, 'reminder'),
     },
     messages: {
       closed: { heading: str(rm.closed?.heading, base.messages.closed.heading), text: str(rm.closed?.text, base.messages.closed.text) },
