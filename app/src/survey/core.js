@@ -106,6 +106,15 @@ export function isHoldText(text) {
 }
 
 /**
+ * Does a customer's hold count in this survey? Only when the survey follows the hold list (followHolds is true)
+ * and the customer is on hold. A survey without the setting ignores holds completely. Every place that acts on
+ * a hold asks this one function.
+ */
+export function holdCounts(survey, onHold) {
+  return !!(survey && survey.followHolds === true && onHold);
+}
+
+/**
  * What we know about an owner name. `owners` is the Owners tab as [{ name, email, booking }].
  * An owner is usable (ok) only when the name is in the tab with a valid email in `domain`; a booking link
  * counts only when it starts with https://. `note` says what is missing, for the Recipients screen.

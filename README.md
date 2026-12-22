@@ -80,7 +80,27 @@ Each customer can have an **owner**: the teammate responsible for it. Two tabs i
 - **Replies:** the send window has "Send replies to each customer's owner", ticked when anyone on the list has an owner. Everyone else's replies go to the address you type. The From address and name don't change. The test email uses the sample row's owner so you can check it. When replies go to owners, or the email uses `{owner}` or `{booking_link}`, changing the Owners tab needs a new test.
 - **Low-score alert:** when a submitted rating is low, the owner gets an email with every answer and a link to the Sheet (no reply-to, so nobody replies to the customer by accident). With no usable owner it goes to the address set under Edit survey > Emails > Low-score alert, then to the "To your team" address. One alert per submission; answering again with the same score sends no second alert.
 - Owners only get emails and look at the Sheet. They don't need to sign in to the admin side.
-- If the two tabs don't exist yet, everything works as if nobody had an owner.
+- If the two tabs don't exist yet, everything works as if nobody had an owner or a hold.
+
+## Customers on hold
+
+Some customers shouldn't get check-ins for a while. Put them **on hold**. A hold is stored once per customer, in the Customers tab.
+
+**A hold only affects surveys with "Skip customers on hold" turned on** (Edit survey > Emails, above the invite). That setting is meant for check-ins and is off unless you turn it on. Every other survey ignores holds, so **the yellow. sign-up still goes to held districts**: its invites, reminders, FYIs, links and Sheet tab are exactly as before.
+
+- **Putting someone on hold:** on the Recipients screen of a survey that follows the hold list, open a row's menu > **Put on hold**. You can type a short reason; everyone who can open the Sheet can see it. **Take off hold** undoes it. It applies at once (no Save needed) and records who did it and when. It's disabled while the list has unsaved changes, and for a row with no organization.
+- **What a hold does, in a survey that follows the hold list:**
+  - Invites, reminders and FYIs skip that customer, with the reason "On hold". If a hold is added while someone has the send window open, the send is refused ("the list changed") and nothing goes out.
+  - "Copy all links" leaves the row out and says how many were left out. The row's Copy link button reads "On hold". "Open their link" (a preview) still works.
+  - The row shows an "On hold" chip, with the reason, who and when in its hover card, and there's an "on hold" filter.
+  - In the Sheet, the customer's **Link** cell on that survey's Recipients tab reads `ON HOLD - do not send` instead of the link, so nobody (and no AI assistant reading the tab) sends it by hand. Taking the hold off puts the same link back. Links never change.
+- **What a hold doesn't do:** it doesn't close the survey. A customer who already has their link can still open it and answer, and their answers, emails and low-score alert work as normal. It doesn't touch any survey that has "Skip customers on hold" off. If such a survey's send list includes held customers, the send window says so ("2 customers here are on hold. This survey doesn't follow the hold list, so they'll get this email."), and sends anyway.
+- **Change holds in the app.** A hold typed straight into the Customers tab (any text under On hold except blank, `no` or `false`) does stop the app's sending right away, but the Link cells catch up only at the next list save or **Survey tool > Set up / update tabs**. If a customer is listed twice in the tab, one hold is enough.
+- Each Recipients tab also gets copies for reading only: **Owner (from Customers tab)** in every survey, and **On hold (from Customers tab)** in surveys that follow the hold list. The app rewrites them; typing in them changes nothing. They appear once the Customers tab has at least one customer.
+- Turning "Skip customers on hold" off again puts back any Link cell that says ON HOLD and empties that survey's On hold column.
+- Pasted surveys keep `"followHolds": true`. A ready-to-paste check-in is in [docs/example-check-in-survey.md](docs/example-check-in-survey.md).
+
+Not built yet: keeping several answers per customer, results by district, and moving the web address. For a second round of check-ins, make a copy of the survey (**New survey > Start from**) and add the people again. The copy keeps its "Skip customers on hold" setting, and owners and holds carry over by name.
 
 ## Link-open tracking (Invited → Opened → Started → Submitted)
 

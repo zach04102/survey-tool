@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, type OwnerOption, type RecipientRow } from '../api';
 import type { Survey } from '../survey/types';
-import { EMAIL_RE, ccVars, fillTemplate, ownerSkipReason, parseCc, templateVars, tidyEmail, usesOwnerVars } from '../survey/core.js';
+import { EMAIL_RE, ccVars, customerKey, fillTemplate, holdCounts, ownerSkipReason, parseCc, templateVars, tidyEmail, usesOwnerVars } from '../survey/core.js';
 import type { AdminCtx } from './AdminApp';
 import { toast } from '../components/ui';
 
@@ -29,7 +29,9 @@ export function sendPlan(rows: RecipientRow[], kind: SendKind, gapDays = 3, surv
   const mainText = emailText(survey?.emails?.[kind]), fyiText = kind === 'invite' ? emailText(survey?.emails?.fyi) : '';
   for (const r of rows) {
     let why = '';
-    if (!r.token || !r.link) why = 'No link yet';
+    // First of all: a customer on hold gets nothing from a survey that follows the hold list.
+    if (holdCounts(survey, r.onHold)) why = 'On hold';
+    else if (!r.token || !r.link) why = 'No link yet';
     else if (!EMAIL_RE.test(r.email)) why = 'No email';
     else if (r.status === 'Submitted') why = 'Already answered';
     else if (kind === 'fyi' && !r.invited) why = 'Not invited yet';
@@ -107,6 +109,8 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
   })();
   const tested = testedSig === sig;
 
+  // In a survey that ignores holds, held customers still get the email. Say so; it's information, not a block.
+  const heldAnyway = new Set(plan.go.filter((r) => r.onHold && !holdCounts(survey, r.onHold)).map((r) => customerKey(r.organization))).size;
   const sample = withCc[0] || plan.go[0] || rows.find((r) => r.link);
   const sampleCc = sample ? parseCc(sample.cc || '').list : [];
   const fill = (t: string, cc?: { name: string; email: string }) => sample
@@ -240,6 +244,11 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
 
           <section className="send-step">
             <h3>Who gets it: {kind === 'fyi' ? `${fyiCount} CC${fyiCount === 1 ? '' : 's'} at ${n} ${n === 1 ? 'district' : 'districts'}` : people(n)}{kind === 'invite' && fyiCount > 0 ? `, plus ${fyiCount} FYI${fyiCount === 1 ? '' : 's'} to CCs` : ''}</h3>
+            {heldAnyway > 0 && (
+              <div className="notice info" role="note">
+                {heldAnyway === 1 ? '1 customer here is on hold.' : `${heldAnyway} customers here are on hold.`} This survey doesn't follow the hold list, so they'll get this email.
+              </div>
+            )}
             {n > 0 ? (
               <ul className="send-list">{plan.go.map((r) => <li key={r.token}><strong>{r.organization || r.name}</strong> <span className="hint">{kind === 'fyi' ? '' : `${r.name && r.organization ? r.name + ' · ' : ''}${r.email}`}{kind !== 'reminder' && ccCount(r) > 0 ? `${kind === 'fyi' ? '' : ' · '}CC: ${parseCc(r.cc || '').list.map((p) => p.name || p.email).join(', ')}` : ''}</span></li>)}</ul>
             ) : <p className="hint">Nobody right now.</p>}

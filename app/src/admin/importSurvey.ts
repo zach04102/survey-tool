@@ -169,6 +169,8 @@ export function importSurvey(text: string, id: string, titleOverride: string): S
     ...base,
     title,
     status: 'draft',
+    // Only a pasted true is kept. Anything else leaves the setting out, so the survey ignores holds.
+    ...(raw.followHolds === true ? { followHolds: true } : {}),
     brand: str(raw.brand, base.brand),
     heading: str(raw.heading, title),
     intro: str(raw.intro, base.intro),

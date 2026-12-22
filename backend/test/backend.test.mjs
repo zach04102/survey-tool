@@ -1219,3 +1219,349 @@ test('low-score alert: a failed alert still saves the answer and sends the other
   assert.equal(gs.mail.filter((m) => m.to === 'team@unitegps.com').length, 1);
   assert.equal(gs.get({ api: 'load', d: token }).existing.score, '1');
 });
+
+/* ---------- Hold list ---------- */
+
+const HOLD_LINK = 'ON HOLD - do not send';
+const OWNER_COPY = 'Owner (from Customers tab)';
+const HOLD_COPY = 'On hold (from Customers tab)';
+/** One column of a tab, found by its header, without the header row. '' cells included; null if there's no such column. */
+function colVals(sh, header) {
+  const t = sh.table();
+  const i = t[0].indexOf(header);
+  return i < 0 ? null : t.slice(1).map((r) => r[i] ?? '');
+}
+/** Every tab as { name: rows }, to compare before and after. */
+const snapshot = (ss) => Object.fromEntries(ss.getSheets().map((s) => [s.getName(), plain(s.table())]));
+/** Fails if any cell differs between two snapshots, other than the columns allowed per tab ({ tab: [headers] }, '*' = whole tab). */
+function assertOnlyChanged(before, after, allowed) {
+  assert.deepEqual(Object.keys(after), Object.keys(before), 'no tab added or removed');
+  for (const name of Object.keys(before)) {
+    const ok = allowed[name] || [];
+    if (ok === '*') continue;
+    const a = before[name], b = after[name];
+    assert.equal(b.length, a.length, name + ': same number of rows');
+    assert.deepEqual(b[0], a[0], name + ': same headers');
+    a.forEach((row, r) => a[0].forEach((h, c) => {
+      if (ok.includes(h)) return;
+      assert.deepEqual(b[r][c] ?? '', row[c] ?? '', `${name}: cell ${r + 1},${c + 1} (${h}) was changed`);
+    }));
+  }
+}
+const PLAIN_INVITE = { subject: 'Checking in with {organization}', body: 'Hi {name},\n\n{link}' };
+const PLAIN_REMINDER = { subject: 'Following up with {organization}', body: 'Hi {name}, {link}' };
+const PLAIN_FYI = { subject: 'FYI {organization}', body: 'Hi {cc_name}, {name} has the check-in.' };
+/** The check-in survey with "Skip customers on hold" on, four customers, and plain invite, reminder and FYI emails. */
+function holdSetup(over = {}) {
+  const t = ownerSetup({ followHolds: true, emails: { ...checkIn().emails, invite: PLAIN_INVITE, reminder: PLAIN_REMINDER, fyi: PLAIN_FYI }, ...over });
+  const hold = (org, on = true, reason = '') => t.g('hold', { id: 'check-in', token: t.row(org).token, hold: on, reason });
+  // Each real request starts with an empty cache; do the same when calling sendPlan_ directly.
+  const plan = (kind, id = 'check-in') => { t.gs.ctx.REQ_ = {}; return plain(t.gs.ctx.sendPlan_(t.gs.ctx.requireSurvey_(id), kind)); };
+  const why = (kind, id) => Object.fromEntries(plan(kind, id).skip.map((x) => [x.organization, x.why]));
+  return { ...t, hold, plan, why };
+}
+
+test('holds: the setting is saved, kept out of the public page, and off unless a survey says true', () => {
+  const { gs, admin, rows } = holdSetup();
+  assert.equal(admin('get', { id: 'check-in' }).survey.followHolds, true);
+  assert.equal('followHolds' in gs.get({ api: 'load', d: rows[0].token }).survey, false);
+  assert.equal('followHolds' in admin('get', { id: 'yellow-signup' }).survey, false, 'the sign-up has no such setting');
+  const h = gs.ctx.holdCounts;
+  assert.deepEqual([h({ followHolds: true }, true), h({ followHolds: true }, false), h({}, true), h({ followHolds: false }, true), h({ followHolds: 'true' }, true), h(null, true)],
+    [true, false, false, false, false, false]);
+});
+
+test('holds: putting a customer on hold records who and when, and taking it off clears it', () => {
+  const { ss, admin, hold, row } = holdSetup();
+  const r = hold('Sample District', true, '  Contract   talks  ');
+  assert.equal(r.ok, true, r.error);
+  const held = row('Sample District', r.rows);
+  assert.deepEqual([held.onHold, held.holdReason, held.heldBy], [true, 'Contract talks', 'zach@unitegps.com']);
+  assert.ok(held.heldAt);
+  assert.equal(row('Second District', r.rows).onHold, false);
+  const c = customers(ss)['Sample District'];
+  assert.deepEqual([c['On hold'], c['Hold reason'], c['Held by']], ['Yes', 'Contract talks', 'zach@unitegps.com']);
+  assert.ok(c['Held at'] instanceof Date);
+  // With the admin key there's no account to name.
+  admin('hold', { id: 'check-in', token: row('Second District').token, hold: true });
+  assert.equal(customers(ss)['Second District']['Held by'], 'admin key');
+  // Off again.
+  const off = hold('Sample District', false);
+  assert.deepEqual([row('Sample District', off.rows).onHold, row('Sample District', off.rows).holdReason, row('Sample District', off.rows).heldBy, row('Sample District', off.rows).heldAt], [false, '', '', '']);
+  const c2 = customers(ss)['Sample District'];
+  assert.deepEqual([c2['On hold'], c2['Hold reason'], c2['Held by'], c2['Held at']], ['', '', '', '']);
+  // Refused: a survey that ignores holds, a token that isn't on the list, and a row with no organization.
+  assert.match(admin('hold', { id: 'yellow-signup', token: TOKEN, hold: true }).error, /doesn't follow the hold list/);
+  assert.match(hold('Sample District') && admin('hold', { id: 'check-in', token: 'nope', hold: true }).error, /isn't on the saved list/);
+  const more = admin('saveRecipients', { id: 'check-in', rows: [...admin('recipients', { id: 'check-in' }).rows, { organization: '', name: 'Nobody', email: 'nobody@example.org' }] });
+  assert.match(admin('hold', { id: 'check-in', token: more.rows.at(-1).token, hold: true }).error, /organization name first/);
+});
+
+test('holds: a held customer is skipped for invites, reminders and FYIs, and a hold added after review gives "changed"', () => {
+  const { gs, g, sender, rows, save, hold, why, plan } = holdSetup();
+  rows[1].cc = 'Casey <casey@example.org>';
+  rows[2].cc = 'Robin <robin@example.org>';
+  const saved = save(rows).rows;
+  const all = saved.map((r) => r.token);
+  const body = { id: 'check-in', kind: 'invite', ...sender };
+  assert.equal(g('sendTest', body).ok, true);
+  assert.equal(plan('invite').go.length, 4);
+
+  // Reviewed with four on the list, then someone puts one on hold: the send is refused, nothing goes out.
+  const before = gs.gmail.length;
+  assert.equal(hold('Sample District', true, 'Renewal').ok, true);
+  assert.equal(g('send', { ...body, tokens: all, confirm: 4 }).error, 'changed');
+  assert.equal(gs.gmail.length, before);
+  assert.deepEqual(why('invite'), { 'Sample District': 'On hold' });
+  assert.equal(plan('invite').skip[0].onHold, true);
+
+  // Hold Second too (it has a CC): neither it nor its CC gets anything.
+  hold('Second District');
+  const r = g('send', { ...body, tokens: all.slice(2), confirm: 2 });
+  assert.equal(r.ok, true, r.message || r.error);
+  assert.deepEqual([r.sent, r.fyiSent], [2, 1]);
+  assert.deepEqual(gs.gmail.slice(before).map((m) => m.to).sort(), ['person3@example.org', 'person4@example.org', 'robin@example.org']);
+
+  // Reminders: "On hold" comes before every other reason, and a held, invited customer gets none.
+  hold('Third District');
+  assert.deepEqual(why('reminder'), { 'Sample District': 'On hold', 'Second District': 'On hold', 'Third District': 'On hold' });
+  const rem = { id: 'check-in', kind: 'reminder', ...sender };
+  g('sendTest', rem);
+  const n = gs.gmail.length;
+  assert.equal(g('send', { ...rem, tokens: all.slice(2), confirm: 2 }).error, 'changed');
+  assert.equal(g('send', { ...rem, tokens: all.slice(3), confirm: 1 }).sent, 1);
+  assert.deepEqual(gs.gmail.slice(n).map((m) => m.to), ['person4@example.org']);
+
+  // FYIs: Fourth gets a CC after its invite, so a catch-up FYI is due. On hold, it's skipped; off hold, it goes.
+  const list = g('recipients', { id: 'check-in' }).rows;
+  list.find((x) => x.organization === 'Fourth District').cc = 'Drew <drew@example.org>';
+  save(list.map(({ owner, ...rest }) => rest));
+  assert.equal(plan('fyi').go.length, 1);
+  hold('Fourth District');
+  assert.equal(why('fyi')['Fourth District'], 'On hold');
+  assert.equal(plan('fyi').go.length, 0);
+  const fyi = { id: 'check-in', kind: 'fyi', ...sender };
+  g('sendTest', fyi);
+  const m = gs.gmail.length;
+  assert.equal(g('send', { ...fyi, tokens: [all[3]], confirm: 1 }).error, 'changed');
+  assert.equal(gs.gmail.length, m);
+  hold('Fourth District', false);
+  assert.equal(g('send', { ...fyi, tokens: [all[3]], confirm: 1 }).fyiSent, 1);
+  assert.equal(gs.gmail.at(-1).to, 'drew@example.org');
+});
+
+test('holds: one hold applies in every survey that follows the hold list, despite capitals and spacing; the Link cell is replaced, then restored to the same link', () => {
+  const { ss, admin, hold, why, tab } = holdSetup();
+  const two = checkIn({ id: 'check-in-two', title: 'Second round', followHolds: true, emails: { ...checkIn().emails, invite: PLAIN_INVITE } });
+  assert.equal(admin('save', { survey: two }).ok, true);
+  const list2 = admin('saveRecipients', { id: 'check-in-two', rows: [
+    { organization: '  sample   DISTRICT ', name: 'Other', email: 'other@example.org' },
+    { organization: 'Fifth District', name: 'Five', email: 'five@example.org' }] }).rows;
+  const tab2 = ss.getSheetByName('Second round · Recipients');
+  const links1 = colVals(tab('Recipients'), 'Link'), links2 = colVals(tab2, 'Link');
+  assert.ok(links1.every((l) => /\?d=/.test(l)) && links2.every((l) => /\?d=/.test(l)));
+
+  hold('Sample District', true, 'Renewal');
+  assert.deepEqual(colVals(tab('Recipients'), 'Link'), [HOLD_LINK, ...links1.slice(1)]);
+  assert.deepEqual(colVals(tab2, 'Link'), [HOLD_LINK, links2[1]]);
+  assert.deepEqual(colVals(tab('Recipients'), HOLD_COPY), ['Yes', '', '', '']);
+  assert.deepEqual(colVals(tab2, HOLD_COPY), ['Yes', '']);
+  assert.deepEqual(why('invite', 'check-in-two'), { 'sample   DISTRICT': 'On hold' });
+  const r2 = admin('recipients', { id: 'check-in-two' }).rows;
+  assert.deepEqual([r2[0].onHold, r2[0].holdReason, r2[1].onHold], [true, 'Renewal', false]);
+  assert.equal(r2[0].link, list2[0].link, 'the app still knows the real link, for "Open their link"');
+  assert.equal(r2[0].token, list2[0].token);
+
+  // Saving a list while the hold is on keeps the text; the token is untouched, so the link never changes.
+  admin('saveRecipients', { id: 'check-in-two', rows: r2 });
+  assert.deepEqual(colVals(tab2, 'Link'), [HOLD_LINK, links2[1]]);
+  assert.deepEqual(colVals(tab2, 'Token'), list2.map((r) => r.token));
+
+  hold('Sample District', false);
+  assert.deepEqual(colVals(tab('Recipients'), 'Link'), links1);
+  assert.deepEqual(colVals(tab2, 'Link'), links2);
+  assert.deepEqual(colVals(tab2, HOLD_COPY), ['', '']);
+  assert.deepEqual(why('invite', 'check-in-two'), {});
+});
+
+test('holds: a hold typed into the Customers tab counts at once ("yes", not "no" or "false"), one of two listings is enough, and the Link cells catch up at the next save', () => {
+  const { ss, admin, why, tab, row, save } = holdSetup();
+  const cust = ss.getSheetByName('Customers');
+  const links = colVals(tab('Recipients'), 'Link');
+  cust.appendRow(['Sample District', '', 'yes']);
+  cust.appendRow(['second district', '', 'No']);
+  cust.appendRow(['Third District', '', 'false']);
+  cust.appendRow(['Fourth District', '', '']);
+  cust.appendRow(['  fourth   district', '', 'paused until fall']);
+  assert.deepEqual(why('invite'), { 'Sample District': 'On hold', 'Fourth District': 'On hold' });
+  assert.deepEqual(admin('recipients', { id: 'check-in' }).rows.map((r) => r.onHold), [true, false, false, true]);
+  assert.deepEqual(colVals(tab('Recipients'), 'Link'), links, 'a hand edit runs no code, so the tab still shows the links');
+  save(admin('recipients', { id: 'check-in' }).rows.map(({ owner, ...rest }) => rest));
+  assert.deepEqual(colVals(tab('Recipients'), 'Link'), [HOLD_LINK, links[1], links[2], HOLD_LINK]);
+  // "Set up / update tabs" catches up too.
+  cust.set(2, 3, '');
+  assert.equal(row('Sample District').onHold, false);
+  admin('get', { id: 'check-in' });
+  assert.equal(colVals(tab('Recipients'), 'Link')[0], HOLD_LINK);
+});
+
+test('holds: "Set up / update tabs" brings the Link cells up to date', () => {
+  const { ss, gs, tab } = holdSetup();
+  const links = colVals(tab('Recipients'), 'Link');
+  ss.getSheetByName('Customers').appendRow(['Sample District', '', 'Yes']);
+  gs.ctx.setupSurveyTool();
+  assert.deepEqual(colVals(tab('Recipients'), 'Link'), [HOLD_LINK, ...links.slice(1)]);
+  ss.getSheetByName('Customers').set(2, 3, '');
+  gs.ctx.setupSurveyTool();
+  assert.deepEqual(colVals(tab('Recipients'), 'Link'), links);
+});
+
+test('holds: a rename keeps the hold, and a held customer can still open the survey and answer', () => {
+  const { gs, hold, row, save, why, admin } = holdSetup();
+  hold('Sample District', true, 'Renewal');
+  const token = row('Sample District').token;
+  const saved = save(admin('recipients', { id: 'check-in' }).rows.map(({ owner, ...rest }) => (rest.organization === 'Sample District' ? { ...rest, organization: 'Sample Unified District' } : rest))).rows;
+  const renamed = row('Sample Unified District', saved);
+  assert.deepEqual([renamed.onHold, renamed.holdReason, renamed.token], [true, 'Renewal', token]);
+  assert.equal(why('invite')['Sample Unified District'], 'On hold');
+  // The hold doesn't close anything.
+  const page = gs.get({ api: 'load', d: token });
+  assert.equal(page.view, 'form');
+  assert.deepEqual(gs.post({ action: 'submit', token, data: { score: '4', why: 'All good' } }), { ok: true });
+  assert.equal(row('Sample Unified District').status, 'Submitted');
+  assert.equal(admin('responses', { id: 'check-in' }).table.rows.length, 1);
+});
+
+test('holds: a hold writes only the Customers tab and the copy and Link columns of surveys that follow the hold list', () => {
+  const t = holdSetup();
+  const { ss, admin, hold, rows, save, gs } = t;
+  rows[0].owner = 'Sam Owner';
+  save(rows);
+  admin('save', { survey: checkIn({ id: 'plain-survey', title: 'Plain survey' }) });
+  admin('saveRecipients', { id: 'plain-survey', rows: [{ organization: 'Sample District', name: 'Plain', email: 'plain@example.org' }] });
+  gs.post({ action: 'submit', token: rows[1].token, data: { score: '5' } });
+  const before = snapshot(ss);
+  assert.ok(before['Check-in · Recipients'][0].includes(HOLD_COPY) && before['Plain survey · Recipients'][0].includes(OWNER_COPY));
+  hold('Sample District', true, 'Renewal');
+  const during = snapshot(ss);
+  assertOnlyChanged(before, during, { Customers: '*', 'Check-in · Recipients': [HOLD_COPY, 'Link'] });
+  assert.notDeepEqual(during['Check-in · Recipients'], before['Check-in · Recipients']);
+  hold('Sample District', false);
+  assertOnlyChanged(before, snapshot(ss), { Customers: '*' });
+  // The copies are for reading: a list save rebuilds them and never takes them as input.
+  assert.deepEqual(colVals(ss.getSheetByName('Plain survey · Recipients'), OWNER_COPY), ['Sam Owner']);
+  assert.equal(colVals(ss.getSheetByName('Plain survey · Recipients'), HOLD_COPY), null);
+});
+
+test('holds: with no Owners or Customers tab, nothing breaks and nobody is on hold', () => {
+  const ss = legacySheet();
+  const gs = load(ss);
+  gs.ctx.setupSurveyTool();
+  ss.sheets = ss.sheets.filter((s) => s.name !== 'Owners' && s.name !== 'Customers');
+  const key = gs.props.ADMIN_KEY;
+  const admin = (op, extra = {}) => gs.post({ action: 'admin', key, op, ...extra });
+  const { rows, tab } = checkInSetup({ ss, gs, admin }, ['Sample District', 'Second District'], { followHolds: true, emails: { ...checkIn().emails, invite: PLAIN_INVITE } });
+  assert.deepEqual(rows.map((r) => [r.onHold, r.holdReason]), [[false, ''], [false, '']]);
+  assert.equal(plain(gs.ctx.sendPlan_(gs.ctx.requireSurvey_('check-in'), 'invite')).go.length, 2);
+  assert.equal(colVals(tab('Recipients'), HOLD_COPY), null, 'no copy columns until there is a customer');
+  assert.ok(colVals(tab('Recipients'), 'Link').every((l) => /\?d=/.test(l)));
+  gs.ctx.setupSurveyTool();
+  assert.equal(gs.get({ api: 'load', d: rows[0].token }).view, 'form');
+  assert.equal(gs.get({ api: 'load', d: TOKEN }).view, 'form');
+  // The first hold makes the tab.
+  ss.sheets = ss.sheets.filter((s) => s.name !== 'Owners' && s.name !== 'Customers');
+  const r = admin('hold', { id: 'check-in', token: rows[0].token, hold: true });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.rows[0].onHold, true);
+  assert.deepEqual(colVals(tab('Recipients'), 'Link').map((l) => l === HOLD_LINK), [true, false]);
+});
+
+/* ---------- Holds and the sign-up ---------- */
+
+test('holds and the sign-up: a held customer still gets its invite, reminder and FYI; its tab and page load don\'t change', () => {
+  const t = withCcs(sendSetup());
+  const { ss, gs, g, admin, sender, tokensFor } = t;
+  const districts = billings(ss).sheet || ss.getSheetByName('Districts');
+  // A check-in that follows the hold list, with two of the sign-up's districts on it.
+  checkInSetup(t, ['Fort Cherry', 'Billings Public Schools'], { followHolds: true, emails: { ...checkIn().emails, invite: PLAIN_INVITE } });
+  const signupSurvey = plain(admin('get', { id: 'yellow-signup' }).survey);
+  const fcToken = tokensFor(['Fort Cherry'])[0];
+  const load = () => { const p = plain(gs.get({ api: 'load', d: fcToken, preview: '1' })); return p; };
+  const pageBefore = load();
+  const linksBefore = colVals(districts, 'Link');
+  const tokensBefore = colVals(districts, 'Token');
+
+  const checkRows = admin('recipients', { id: 'check-in' }).rows;
+  assert.equal(g('hold', { id: 'check-in', token: checkRows[0].token, hold: true, reason: 'Renewal' }).ok, true);
+  assert.equal(g('hold', { id: 'check-in', token: checkRows[1].token, hold: true }).ok, true);
+
+  // The sign-up's own tab: no On hold column, every Link and Token cell as it was, and the survey itself unchanged.
+  assert.equal(colVals(districts, HOLD_COPY), null);
+  assert.deepEqual(colVals(districts, 'Link'), linksBefore);
+  assert.deepEqual(colVals(districts, 'Token'), tokensBefore);
+  assert.ok(linksBefore.every((l) => l !== HOLD_LINK));
+  assert.deepEqual(plain(admin('get', { id: 'yellow-signup' }).survey), signupSurvey);
+  assert.deepEqual(load(), pageBefore);
+  assert.equal(gs.get({ api: 'load', d: TOKEN }).view, 'form');
+  // ...while the check-in's tab shows the hold.
+  assert.deepEqual(colVals(ss.getSheetByName('Check-in · Recipients'), 'Link').map((l) => l === HOLD_LINK), [true, true]);
+
+  // Invite and FYI go out as before.
+  const plan = plain(gs.ctx.sendPlan_(gs.ctx.requireSurvey_('yellow-signup'), 'invite'));
+  assert.ok(!plan.skip.some((x) => x.why === 'On hold'));
+  assert.deepEqual(plan.go.map((x) => x.organization).sort(), ['Fort Cherry', 'Weld']);
+  g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  const n = gs.gmail.length;
+  const r = g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: tokensFor(['Fort Cherry', 'Weld']), confirm: 2 });
+  assert.deepEqual([r.sent, r.fyiSent], [2, 2]);
+  assert.deepEqual(gs.gmail.slice(n).map((m) => m.to).sort(), ['fred@weld.org', 'lindsey@fortcherry.org', 'renee@fortcherry.org', 'tom@fortcherry.org']);
+  assert.ok(gs.gmail.slice(n).find((m) => m.to === 'lindsey@fortcherry.org').body.includes(linksBefore[tokensBefore.indexOf(fcToken)]));
+  // And the reminder.
+  g('sendTest', { id: 'yellow-signup', kind: 'reminder', ...sender });
+  assert.equal(g('send', { id: 'yellow-signup', kind: 'reminder', ...sender, tokens: tokensFor(['Fort Cherry', 'Weld']), confirm: 2 }).sent, 2);
+  assert.ok(gs.gmail.slice(-2).some((m) => m.to === 'lindsey@fortcherry.org'));
+  // A catch-up FYI for a held district, in the sign-up, is still planned like anyone else's.
+  const list = admin('recipients', { id: 'yellow-signup' }).rows;
+  list.find((x) => x.organization === 'Weld').cc = 'Dana <dana@weld.org>';
+  admin('saveRecipients', { id: 'yellow-signup', rows: list.map(({ owner, ...rest }) => rest) });
+  g('hold', { id: 'check-in', token: admin('saveRecipients', { id: 'check-in', rows: [...admin('recipients', { id: 'check-in' }).rows.map(({ owner, ...rest }) => rest), { organization: 'Weld', name: 'Fred', email: 'fred@weld.org' }] }).rows.at(-1).token, hold: true });
+  const fyi = plain(gs.ctx.sendPlan_(gs.ctx.requireSurvey_('yellow-signup'), 'fyi'));
+  assert.deepEqual(fyi.go.map((x) => x.organization), ['Weld']);
+  assert.equal(colVals(districts, HOLD_COPY), null);
+  assert.deepEqual(colVals(districts, 'Link'), linksBefore);
+});
+
+test('holds: turning "Skip customers on hold" on and then off hides and then restores the link', () => {
+  const { ss, admin, tab, why } = holdSetup({ followHolds: undefined });
+  const get = () => admin('get', { id: 'check-in' }).survey;
+  assert.equal('followHolds' in get(), false);
+  ss.getSheetByName('Customers').appendRow(['Sample District', '', 'Yes', 'Renewal']);
+  admin('saveRecipients', { id: 'check-in', rows: admin('recipients', { id: 'check-in' }).rows.map(({ owner, ...rest }) => rest) });
+  const links = colVals(tab('Recipients'), 'Link');
+  assert.ok(links.every((l) => /\?d=/.test(l)), 'a survey that ignores holds shows every link');
+  assert.equal(colVals(tab('Recipients'), HOLD_COPY), null);
+  assert.deepEqual(why('invite'), {});
+
+  assert.equal(admin('save', { survey: { ...get(), followHolds: true } }).ok, true);
+  assert.deepEqual(colVals(tab('Recipients'), 'Link'), [HOLD_LINK, ...links.slice(1)]);
+  assert.deepEqual(colVals(tab('Recipients'), HOLD_COPY), ['Yes', '', '', '']);
+  assert.deepEqual(why('invite'), { 'Sample District': 'On hold' });
+
+  const off = get();
+  delete off.followHolds;
+  assert.equal(admin('save', { survey: off }).ok, true);
+  assert.deepEqual(colVals(tab('Recipients'), 'Link'), links);
+  assert.deepEqual(colVals(tab('Recipients'), HOLD_COPY), ['', '', '', '']);
+  assert.deepEqual(why('invite'), {});
+  // false and other values are the same as leaving it out.
+  assert.equal(admin('save', { survey: { ...get(), followHolds: 'true' } }).ok, true);
+  assert.deepEqual(colVals(tab('Recipients'), 'Link'), links);
+  assert.deepEqual(why('invite'), {});
+});
+
+test('holds: a copied survey keeps the setting', () => {
+  const { admin } = holdSetup();
+  const copy = { ...admin('get', { id: 'check-in' }).survey, id: 'check-in-round-2', title: 'Check-in round 2' };
+  assert.equal(admin('save', { survey: copy }).ok, true);
+  assert.equal(admin('get', { id: 'check-in-round-2' }).survey.followHolds, true);
+});

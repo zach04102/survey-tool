@@ -5,9 +5,9 @@ import type { AdminCtx } from './AdminApp';
 import { StatusPill } from './AdminApp';
 import { pageCache, type PageData } from './pageCache';
 import { SendDialog, sendPlan, type SendKind } from './SendDialog';
-import { customerKey, parseCc } from '../survey/core.js';
+import { customerKey, holdCounts, parseCc } from '../survey/core.js';
 import { Peek, PerPage, ResponseCard, summarizer, usePerPage, type Summary } from './responseView';
-import { CopyButton, copyText, CountFilters, Pagination, PlusIcon, RowMenu, ShowingLine, toast, useConfirm, Chip, type Tone } from '../components/ui';
+import { CopyButton, copyText, CountFilters, Dialog, Pagination, PlusIcon, RowMenu, ShowingLine, toast, useConfirm, Chip, type Tone } from '../components/ui';
 
 
 /**
@@ -45,13 +45,15 @@ export function stageOf(r: Partial<RecipientRow>): Stage {
 }
 
 /** Filters behind the summary line. Later stages count toward earlier ones, except Invited, which needs a real invite. */
-type StageFilter = 'invited' | 'opened' | 'started' | 'submitted' | 'unopened';
+type StageFilter = 'invited' | 'opened' | 'started' | 'submitted' | 'unopened' | 'hold';
 const STAGE_FILTER: Record<StageFilter, { label: string; test: (r: Partial<RecipientRow>) => boolean }> = {
   invited: { label: 'invited', test: (r) => !!r.invited },
   opened: { label: 'opened', test: (r) => RANK[stageOf(r)] >= RANK.opened },
   started: { label: 'started', test: (r) => RANK[stageOf(r)] >= RANK.started },
   submitted: { label: 'submitted', test: (r) => stageOf(r) === 'submitted' },
   unopened: { label: 'invited, not opened', test: (r) => !!r.invited && RANK[stageOf(r)] < RANK.opened },
+  // Only offered in a survey that follows the hold list.
+  hold: { label: 'on hold', test: (r) => !!r.onHold },
 };
 
 /** Our own look at someone's link: the page shows a banner and nothing is tracked. Never used for links we copy or send. */
@@ -96,6 +98,10 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const [customerOwners, setCustomerOwners] = useState<Record<string, string>>({});
   const [ownerFilter, setOwnerFilter] = useState('');
   const [pasteOwner, setPasteOwner] = useState('');
+  /** The row whose "Put on hold" window is open, and the reason being typed. */
+  const [holding, setHolding] = useState<Row | null>(null);
+  const [holdReason, setHoldReason] = useState('');
+  const [holdBusy, setHoldBusy] = useState(false);
   const confirmDel = useConfirm();
   const dirtyRef = useRef(false);
 
@@ -168,29 +174,56 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
     } catch (e) { setMessage({ kind: 'error', text: (e as Error).message }); toast("Couldn't save. Your rows are still here.", 'error'); }
     setBusy(false);
   };
+  // Holds only show and apply in a survey that follows the hold list ("Skip customers on hold").
+  const follows = survey?.followHolds === true;
+  const held = (r: Partial<RecipientRow>) => holdCounts(survey, r.onHold);
+  const leftOut = rows.filter((r) => r.link && held(r)).length;
   const copy = async (text: string, what: string) => {
-    if (await copyText(text)) { setCopied(what); setTimeout(() => setCopied(''), 1500); toast(what === 'all' ? 'All links copied. Paste them into a spreadsheet.' : 'Link copied.'); }
+    if (await copyText(text)) {
+      setCopied(what); setTimeout(() => setCopied(''), 1500);
+      toast(what === 'all' ? `All links copied. Paste them into a spreadsheet.${leftOut ? ` ${leftOut} on hold ${leftOut === 1 ? 'was' : 'were'} left out.` : ''}` : 'Link copied.');
+    }
+  };
+  /** Applies at once (not with the list save), inside the server's lock, and records who and when. */
+  const setHold = async (r: Row, hold: boolean, reason = '') => {
+    setHoldBusy(true);
+    try {
+      const res = await ctx.call<{ rows: RecipientRow[] }>('hold', { id, token: r.token, hold, reason });
+      load(res.rows);
+      setHolding(null); setHoldReason('');
+      toast(hold ? `${r.organization} is on hold.` : `${r.organization} is off hold.`);
+    } catch (e) { toast((e as Error).message, 'error'); }
+    setHoldBusy(false);
+  };
+  const holdItems = (r: Row) => {
+    if (!follows) return [];
+    const why = dirty ? 'Save your changes first' : !r.organization.trim() ? `Add the ${orgLabel.toLowerCase()} name first. A hold belongs to a customer.` : !r.token ? 'Save the list first' : undefined;
+    return [held(r)
+      ? { label: 'Take off hold', onClick: () => void setHold(r, false), disabled: !!why || holdBusy, title: why }
+      : { label: 'Put on hold', onClick: () => { setHoldReason(''); setHolding(r); }, disabled: !!why || holdBusy, title: why }];
   };
   const remove = async (r: Row) => {
     if (r.status === 'Submitted' && !(await confirmDel.ask(`Remove ${r.organization || r.name}?`, 'They already answered. Their link stops working when you save; their answers stay in the Sheet.', 'Remove'))) return;
     setRows(rows.filter((x) => x.key !== r.key));
   };
   const pendingFyi = survey ? sendPlan(fullRows, 'fyi', undefined, survey).go.length : 0;
-  const allLinks = () => [[orgLabel, 'Name', 'Email', 'Link'].join('\t'), ...rows.filter((r) => r.link).map((r) => [r.organization, r.name, r.email, r.link].join('\t'))].join('\n');
+  // A customer on hold is left out, so nobody pastes their link into an email by mistake.
+  const allLinks = () => [[orgLabel, 'Name', 'Email', 'Link'].join('\t'), ...rows.filter((r) => r.link && !held(r)).map((r) => [r.organization, r.name, r.email, r.link].join('\t'))].join('\n');
   const q = filter.trim().toLowerCase();
   // The stage filter and the search box work together; paging and Copy list follow both.
-  const byStage = stage ? rows.filter(STAGE_FILTER[stage].test) : rows;
+  const stageOn = stage === 'hold' && !follows ? '' : stage;
+  const byStage = stageOn ? rows.filter(STAGE_FILTER[stageOn].test) : rows;
   const staged = !ownerFilter ? byStage : byStage.filter((r) => (ownerFilter === NO_OWNER ? !ownerOf(r) : customerKey(ownerOf(r)) === customerKey(ownerFilter)));
   const shown = q ? staged.filter((r) => [r.organization, r.name, r.email, r.cc].some((x) => x.toLowerCase().includes(q))) : staged;
   const submitted = rows.filter((r) => r.status === 'Submitted').length;
-  const counts = (Object.keys(STAGE_FILTER) as StageFilter[]).map((k) => ({
-    value: k, n: rows.filter(STAGE_FILTER[k].test).length, label: STAGE_FILTER[k].label, chip: k === 'unopened',
-    hint: k === 'unopened' ? 'Got an invite, and their link hasn\'t been opened yet' : undefined,
+  const counts = (Object.keys(STAGE_FILTER) as StageFilter[]).filter((k) => k !== 'hold' || follows).map((k) => ({
+    value: k, n: rows.filter(STAGE_FILTER[k].test).length, label: STAGE_FILTER[k].label, chip: k === 'unopened' || k === 'hold',
+    hint: k === 'unopened' ? 'Got an invite, and their link hasn\'t been opened yet' : k === 'hold' ? 'Skipped by this survey\'s emails and left out of its links' : undefined,
   }));
   /** The people showing now (filter and search, every page) as rows to paste into a spreadsheet. No links. */
-  const listText = () => [[orgLabel, 'Name', 'Email', 'Stage', 'Last opened', 'Owner'].join('\t'),
+  const listText = () => [[orgLabel, 'Name', 'Email', 'Stage', 'Last opened', 'Owner', ...(follows ? ['On hold'] : [])].join('\t'),
     ...shown.filter((r) => r.organization || r.name || r.email)
-      .map((r) => [r.organization, r.name, r.email, STAGE[stageOf(r)].label, r.lastOpened || '', ownerOf(r)].map((x) => x.replace(/[\t\r\n]+/g, ' ')).join('\t'))].join('\n');
+      .map((r) => [r.organization, r.name, r.email, STAGE[stageOf(r)].label, r.lastOpened || '', ownerOf(r), ...(follows ? [held(r) ? 'Yes' : ''] : [])].map((x) => x.replace(/[\t\r\n]+/g, ' ')).join('\t'))].join('\n');
   const copyList = async () => {
     const count = shown.filter((r) => r.organization || r.name || r.email).length;
     if (await copyText(listText())) toast(`Copied ${count} ${count === 1 ? 'person' : 'people'}. Paste into a spreadsheet.`);
@@ -246,7 +279,7 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
         </div>
       </details>
 
-      <CountFilters label="Filter by stage" items={counts} value={stage} onChange={(v) => { setStage(v); setPage(1); }} />
+      <CountFilters label="Filter by stage" items={counts} value={stageOn} onChange={(v) => { setStage(v); setPage(1); }} />
       <ShowingLine from={shown.length ? (cur - 1) * size + 1 : 0} to={(cur - 1) * size + slice.length} total={shown.length} noun={['person', 'people']}>
         <span className="spacer" />
         {(owners.length > 0 || rows.some((r) => ownerOf(r))) && (
@@ -284,19 +317,20 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
                   className={parseCc(r.cc).bad.length ? 'bad' : ''} title={r.fyi ? `FYI sent ${r.fyi}` : r.cc} /></td>
                 <td><Peek label={`${r.organization || r.name}: status details`} content={
                   r.status === 'Submitted' && answers.get(r.token)
-                    ? <><ResponseCard s={answers.get(r.token)!} compact /><StatusCard r={r} answered /></>
-                    : <StatusCard r={r} />
-                }><Chip tone={STAGE[stageOf(r)].tone}>{STAGE[stageOf(r)].chip}</Chip></Peek></td>
-                <td>{r.link ? <CopyButton value={r.link} text="Copy link" what={`link for ${r.organization || r.name}`} /> : <span className="hint cell-hint">After saving</span>}</td>
+                    ? <><ResponseCard s={answers.get(r.token)!} compact /><StatusCard r={r} answered hold={held(r)} /></>
+                    : <StatusCard r={r} hold={held(r)} />
+                }><Chip tone={STAGE[stageOf(r)].tone}>{STAGE[stageOf(r)].chip}</Chip>{held(r) && <> <Chip tone="warning">On hold</Chip></>}</Peek></td>
+                <td>{r.link && held(r) ? <span className="hint cell-hint" title="On hold: this survey's emails skip them and their link is left out of Copy all links">On hold</span> : r.link ? <CopyButton value={r.link} text="Copy link" what={`link for ${r.organization || r.name}`} /> : <span className="hint cell-hint">After saving</span>}</td>
                 <td className="cell-menu"><RowMenu label={`Actions for ${r.organization || r.name || 'this row'}`} items={[
                   ...(r.link ? [{ label: 'Open their link', onClick: () => window.open(previewLink(r.link!), '_blank', 'noopener') }] : []),
+                  ...holdItems(r),
                   { label: 'Remove', danger: true, onClick: () => remove(r) },
                 ]} /></td>
               </tr>
             ))}
           </tbody>
         </table>
-        {shown.length === 0 && <div className="empty-state inset">{rows.length ? <><strong>No matches</strong><span>{stage ? `Nobody is ${STAGE_FILTER[stage].label}` : 'Nobody matches'}{q ? `${stage ? ' and matches' : ''} "${filter}"` : ''}{ownerFilter ? ` with ${ownerFilter === NO_OWNER ? 'no owner' : 'owner ' + ownerFilter}` : ''}.</span></> : <><strong>No recipients yet</strong><span>Paste rows from a spreadsheet, or add people one at a time.</span></>}</div>}
+        {shown.length === 0 && <div className="empty-state inset">{rows.length ? <><strong>No matches</strong><span>{stageOn ? `Nobody is ${STAGE_FILTER[stageOn].label}` : 'Nobody matches'}{q ? `${stageOn ? ' and matches' : ''} "${filter}"` : ''}{ownerFilter ? ` with ${ownerFilter === NO_OWNER ? 'no owner' : 'owner ' + ownerFilter}` : ''}.</span></> : <><strong>No recipients yet</strong><span>Paste rows from a spreadsheet, or add people one at a time.</span></>}</div>}
       </div>
       <div className="table-foot">
         <button className="btn soft small" type="button" onClick={() => { setRows([...rows, blank()]); setFilter(''); setStage(''); setOwnerFilter(''); setPage(per ? Math.ceil((rows.length + 1) / per) : 1); }}><PlusIcon />Add person</button>
@@ -304,6 +338,18 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
         <Pagination page={cur} pages={pages} onPage={setPage} />
       </div>
       {confirmDel.node}
+      {holding && (
+        <Dialog title={`Put ${holding.organization} on hold?`} onClose={() => { if (!holdBusy) setHolding(null); }} actions={<>
+          <button type="button" className="btn outline" onClick={() => setHolding(null)} disabled={holdBusy}>Cancel</button>
+          <button type="button" className="btn" onClick={() => void setHold(holding, true, holdReason)} disabled={holdBusy}>{holdBusy ? 'Saving…' : 'Put on hold'}</button>
+        </>}>
+          <p className="hint">Surveys with "Skip customers on hold" turned on won't email them, and their link is left out. Other surveys aren't affected. Someone who already has their link can still answer.</p>
+          <label className="ed-field"><span className="ed-label">Reason (optional)</span>
+            <input data-autofocus value={holdReason} maxLength={200} onChange={(e) => setHoldReason(e.target.value)} disabled={holdBusy}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !holdBusy) void setHold(holding, true, holdReason); }} />
+            <span className="ed-hint">Everyone who can open the Sheet can see this.</span></label>
+        </Dialog>
+      )}
       {sending && survey && (
         <SendDialog ctx={ctx} survey={survey} rows={fullRows} owners={owners} kind={sending} onClose={() => setSending(null)} onRows={(r) => load(r)} />
       )}
@@ -315,10 +361,12 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
  * Hover card: where someone is in the outreach (invite, reminder, link opens, start, CCs).
  * `answered` is the short version shown under a person's answers.
  */
-function StatusCard({ r, answered }: { r: Row; answered?: boolean }) {
+function StatusCard({ r, answered, hold }: { r: Row; answered?: boolean; hold?: boolean }) {
   const cc = parseCc(r.cc).list;
   const visits = Number(r.visits) || 0;
   const lines: Array<[string, string]> = [
+    // Only passed in a survey that follows the hold list.
+    ...(hold ? [['On hold', r.holdReason || 'No reason given'], ...(r.heldBy ? [['Held by', r.heldBy]] : []), ...(r.heldAt ? [['Held at', r.heldAt]] : [])] as Array<[string, string]> : []),
     ['Invited', r.invited || (r.token ? 'Not yet' : 'No link yet. Save the list to make one.')],
     ...(r.reminded ? [['Reminded', r.reminded] as [string, string]] : []),
     ['First opened', r.firstOpened || 'Not yet'],

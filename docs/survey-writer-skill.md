@@ -35,6 +35,8 @@ Only `title` and `sections` are required. Leave out anything you don't need; the
 }
 ```
 
+For a customer check-in only, also add `"followHolds": true` (see the table).
+
 | Key | Meaning |
 | --- | --- |
 | `title` | Survey name (admin side, browser tab). |
@@ -43,6 +45,7 @@ Only `title` and `sections` are required. Leave out anything you don't need; the
 | `deadline` | `YYYY-MM-DD` or omit. `countdown: true` shows "N days left to answer" (`countdownText`). |
 | `submitLabel` | Submit button text. |
 | `brand` | Wordmark at the top. Default `"yellow."`. Leave it. |
+| `followHolds` | `true` makes the survey skip customers on hold: they get no invite, reminder or FYI from it. Set it **only for customer check-ins**. Leave it out of every other survey (sign-ups, feedback, anything a held customer should still get); leaving it out means holds are ignored. |
 
 ## Sections
 
@@ -209,4 +212,5 @@ A button's `url` (the finish-screen `link`, or a `link` question) can be `"{book
 - Choice questions have `options`; tiles have 2–4 options with `value`, `label`, `description`. A `rating` has no `options`, and its `lowAt` (if set) is 1, 2, 3 or 4.
 - If you wrote `invite` or `reminder` emails, each body has `{link}`.
 - Placeholders in text refer to real question ids or `organization`/`name`/`email`/`deadline`/`owner`/`booking_link`.
+- `followHolds` is there only if this is a customer check-in, and then it is exactly `true`.
 - The JSON parses: quotes, commas, brackets.

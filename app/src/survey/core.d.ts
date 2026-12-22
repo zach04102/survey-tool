@@ -13,6 +13,7 @@ export interface RatingStats { count: number; low: number; average: number | nul
 export function ratingStats(field: Field, values: unknown[]): RatingStats;
 export function customerKey(name: unknown): string;
 export function isHoldText(text: unknown): boolean;
+export function holdCounts(survey: Pick<Survey, 'followHolds'> | null | undefined, onHold: unknown): boolean;
 export interface OwnerRow { name: string; email: string; booking: string }
 export interface OwnerInfo { name: string; ok: boolean; email: string; bookingLink: string; note: string }
 export function ownerInfo(owners: OwnerRow[], name: string, domain: string): OwnerInfo;

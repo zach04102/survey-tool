@@ -98,7 +98,7 @@ export function CopyButton({ value, label = 'Copy', what, text }: { value: strin
 
 /* ---------- Row menu (⋯): secondary actions; a destructive action lives only here ---------- */
 
-export type MenuItem = { label: string; onClick: () => void; danger?: boolean; disabled?: boolean };
+export type MenuItem = { label: string; onClick: () => void; danger?: boolean; disabled?: boolean; /** Shown on hover, e.g. why the item is disabled. */ title?: string };
 export function RowMenu({ items, label = 'More actions' }: { items: MenuItem[]; label?: string }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -140,7 +140,7 @@ export function RowMenu({ items, label = 'More actions' }: { items: MenuItem[]; 
 
   const safe = items.filter((i) => !i.danger), danger = items.filter((i) => i.danger);
   const item = (i: MenuItem) => (
-    <button key={i.label} type="button" role="menuitem" className={i.danger ? 'danger' : ''} disabled={i.disabled}
+    <button key={i.label} type="button" role="menuitem" className={i.danger ? 'danger' : ''} disabled={i.disabled} title={i.title}
       onClick={() => { setOpen(false); box.current?.querySelector('button')?.focus(); i.onClick(); }}>{i.label}</button>
   );
   return (
@@ -164,12 +164,16 @@ export function RowMenu({ items, label = 'More actions' }: { items: MenuItem[]; 
 
 export function Dialog({ title, children, actions, onClose }: { title: string; children?: React.ReactNode; actions: React.ReactNode; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Focus is set once, when the window opens: on a field marked data-autofocus, or else the first button.
+  // (onClose is kept in a ref so typing in a field, which redraws the window, never moves the focus.)
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') close.current(); };
     document.addEventListener('keydown', esc);
-    ref.current?.querySelector<HTMLButtonElement>('.actions button')?.focus();
+    (ref.current?.querySelector<HTMLElement>('[data-autofocus]') ?? ref.current?.querySelector<HTMLButtonElement>('.actions button'))?.focus();
     return () => document.removeEventListener('keydown', esc);
-  }, [onClose]);
+  }, []);
   return (
     <div className="modal-back" onClick={onClose}>
       <div className="card modal dialog" role="alertdialog" aria-modal="true" aria-label={title} ref={ref} onClick={(e) => e.stopPropagation()}>

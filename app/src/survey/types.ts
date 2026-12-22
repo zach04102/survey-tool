@@ -103,6 +103,12 @@ export interface Survey {
    */
   responseView?: Array<string | { label: string; fields: string[] }>;
   title: string;
+  /**
+   * true = this survey follows the hold list: customers on hold are skipped by its sends and left out of its
+   * links ("Skip customers on hold" in the builder; turn it on for check-ins). Missing or false = holds are
+   * ignored. Never sent to the public survey page.
+   */
+  followHolds?: boolean;
   status: 'draft' | 'open' | 'closed';
   /** Wordmark at the top; the last character is drawn in the accent color. */
   brand: string;

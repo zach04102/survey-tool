@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -96,4 +96,35 @@ test('the low-score alert setting is kept when present, and left out when it isn
   const out = importSurvey(JSON.stringify(b), 'x', '');
   assert.ok(out.emails.invite.body.endsWith('{booking_link}\n{owner}'));
   assert.deepEqual(out.done.link, { enabled: true, label: 'Book a call', url: '{booking_link}' });
+});
+
+test('"Skip customers on hold" is kept only when the pasted survey says exactly true', () => {
+  assert.equal('followHolds' in importSurvey(JSON.stringify(base()), 'x', ''), false);
+  for (const v of [false, 'true', 1, null, 'yes']) {
+    assert.equal('followHolds' in importSurvey(JSON.stringify({ ...base(), followHolds: v }), 'x', ''), false, JSON.stringify(v));
+  }
+  assert.equal(importSurvey(JSON.stringify({ ...base(), followHolds: true }), 'x', '').followHolds, true);
+});
+
+test('the example check-in (docs/example-check-in-survey.md) comes in whole', () => {
+  const doc = readFileSync(new URL('../../docs/example-check-in-survey.md', import.meta.url), 'utf8');
+  const s = importSurvey(doc, 'customer-check-in', '');
+  assert.equal(s.title, 'Customer check-in');
+  assert.equal(s.status, 'draft');
+  assert.equal(s.followHolds, true);
+  assert.equal(s.brand, 'UniteGPS');
+  const [score, why, improve] = s.sections[0].fields;
+  assert.deepEqual([score.type, score.required, score.minLabel, score.maxLabel, score.lowAt, 'options' in score], ['rating', true, 'Not happy', 'Very happy', 3, false]);
+  assert.deepEqual(why.showIf, { match: 'all', conds: [{ field: 'score', op: 'answered' }] });
+  assert.deepEqual([why.type, improve.type, improve.short], ['textarea', 'textarea', 'Do better']);
+  assert.deepEqual(s.done.link, { enabled: true, label: 'Book a 15-minute call', url: '{booking_link}' });
+  assert.equal(s.done.showSummary, false);
+  assert.equal(s.emails.confirmation.enabled, false);
+  assert.deepEqual([s.emails.notification.enabled, s.emails.notification.to, s.emails.notification.subject], [true, 'zach@unitegps.com', 'Check-in: {organization} ({score})']);
+  assert.deepEqual(s.emails.lowScore, { enabled: true, to: 'zach@unitegps.com' });
+  assert.equal(s.emails.invite.subject, 'Checking in with {organization}');
+  for (const kind of ['invite', 'reminder']) {
+    const body = s.emails[kind].body;
+    assert.ok(body.includes('{link}') && body.includes('{booking_link}') && body.endsWith('Thanks,\n{owner}'), kind);
+  }
 });

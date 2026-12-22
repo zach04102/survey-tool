@@ -19,7 +19,17 @@
  * extra spaces, so an owner applies in every survey that lists the customer. An owner is usable only when the
  * name is in Owners with a valid ADMIN_DOMAIN email; a booking link counts only when it starts with https://.
  * Emails can use {owner} and {booking_link}, replies can go to each customer's owner, and a low rating emails
- * the owner. If the two tabs don't exist yet, everything works as if nobody had an owner.
+ * the owner. If the two tabs don't exist yet, everything works as if nobody had an owner or a hold.
+ * Holds: a customer can be put on hold (Recipients > a row's menu > Put on hold). A hold is stored once per
+ * customer, but ONLY surveys with "Skip customers on hold" turned on (followHolds: true in the definition; meant
+ * for check-ins) act on it. Every other survey ignores holds, so the yellow. sign-up still goes to held districts.
+ * In a survey that follows the hold list, a held customer is skipped by invites, reminders and FYIs ("On hold"),
+ * left out of "Copy all links", and its Link cell in the Sheet reads "ON HOLD - do not send". A hold doesn't
+ * close the survey: someone who already has their link can still answer. Change holds in the app. A hold typed
+ * into the Customers tab (any text under On hold except blank, no or false) stops the app's sending right away,
+ * but the Link cells catch up only at the next list save or "Set up / update tabs".
+ * Each Recipients tab also gets read-only copies: "Owner (from Customers tab)" in every survey, and
+ * "On hold (from Customers tab)" in surveys that follow the hold list (see syncCustomers_).
  * Link-open tracking (the last four Recipients columns): First opened at is set the first time the link's page
  * loads, Last opened at and Visits on each visit (a new visit = more than 30 minutes after the last one), and
  * Started at on the first answer change. Nothing is recorded for a survey that isn't Open, an invalid link, or
@@ -41,6 +51,11 @@
 var TABS = { surveys: 'Surveys', settings: 'Settings', owners: 'Owners', customers: 'Customers' };
 var OWNER_HEADERS = ['Name', 'Email', 'Booking link'];
 var CUSTOMER_HEADERS = ['Customer', 'Owner', 'On hold', 'Hold reason', 'Held by', 'Held at'];
+/** Read-only copies written into Recipients tabs by syncCustomers_. Not part of RECIPIENT_COLS on purpose. */
+var OWNER_COPY_HEADER = 'Owner (from Customers tab)';
+var HOLD_COPY_HEADER = 'On hold (from Customers tab)';
+/** What a held customer's Link cell says in a survey that follows the hold list. */
+var HOLD_LINK_TEXT = 'ON HOLD - do not send';
 var SURVEY_HEADERS = ['ID', 'Title', 'Status', 'Recipients tab ID', 'Responses tab ID', 'Updated', 'Definition'];
 var RECIPIENT_COLS = {
   token: ['Token'],
@@ -120,6 +135,8 @@ function setupSurveyTool() {
   // Shared by every survey: the team (filled in by hand) and each customer's owner and hold.
   ensureTab_(ss, TABS.owners, OWNER_HEADERS);
   ensureTab_(ss, TABS.customers, CUSTOMER_HEADERS);
+  // Brings every Recipients tab's owner and hold copies (and held Link cells) up to date with the Customers tab.
+  withLock_(function () { syncCustomers_(); });
   // Asks for Gmail permission here (in the Sheet) rather than failing later on the admin page.
   try { sendAsList_(); } catch (e) { Logger.log('Gmail not ready: ' + e); }
 
@@ -297,6 +314,7 @@ function started_(token, preview) {
 function publicSurvey_(def) {
   var copy = JSON.parse(JSON.stringify(def));
   delete copy.emails;
+  delete copy.followHolds;
   return copy;
 }
 
@@ -666,6 +684,82 @@ function customerChanges_(rows, oldOrgByToken) {
   return changes;
 }
 
+/**
+ * Puts a customer on hold, or takes it off, from a survey that follows the hold list. Runs inside the lock.
+ * Records who and when. The hold is the customer's, so it shows in every survey that follows the hold list.
+ */
+function setHold_(who, body) {
+  var sv = requireSurvey_(body.id);
+  if (sv.def.followHolds !== true) throw new Error('This survey doesn\'t follow the hold list. Turn on "Skip customers on hold" in Edit survey > Emails first.');
+  var token = String(body.token || '').trim();
+  var row = readRecipients_(sv).filter(function (r) { return r.token && r.token === token; })[0];
+  if (!row) throw new Error('That person isn\'t on the saved list. Save the list, then try again.');
+  if (!customerKey(row.organization)) throw new Error('Add an organization name first. A hold belongs to a customer.');
+  if (body.hold) {
+    setCustomer_(row.organization, { 'On hold': 'Yes', 'Hold reason': String(body.reason || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+      'Held by': who.email || 'admin key', 'Held at': new Date() });
+  } else {
+    setCustomer_(row.organization, { 'On hold': '', 'Hold reason': '', 'Held by': '', 'Held at': '' });
+  }
+  syncCustomers_();
+  return { ok: true, rows: readRecipients_(sv) };
+}
+
+/** Writes one column of a tab (rows 2 on) only when something in it would change. */
+function writeColumn_(sh, col, values) {
+  if (!col || !values.length) return;
+  var range = sh.getRange(2, col, values.length, 1);
+  var now = range.getDisplayValues();
+  var same = values.every(function (v, i) { return String(now[i][0]) === String(v); });
+  if (!same) range.setValues(values.map(function (v) { return [asText_(v)]; }));
+}
+
+/**
+ * Brings the Recipients tabs in line with the Customers tab, so a hold shows where teammates (and their AI
+ * assistants) read links. Call it inside the lock. It writes only these columns:
+ *  - every survey: "Owner (from Customers tab)", a copy for reading only;
+ *  - surveys that follow the hold list: also "On hold (from Customers tab)", and Link, which reads
+ *    "ON HOLD - do not send" for a held customer and is otherwise the normal link built from the token;
+ *  - other surveys: the On hold column is never added and Link cells are left alone. The one exception is a
+ *    survey whose setting was turned off: any Link cell that says ON HOLD gets its link back and its On hold
+ *    column is emptied.
+ * Either column is added only once the Customers tab has at least one customer. Links themselves never change.
+ */
+function syncCustomers_() {
+  var cust = customers_();
+  var any = cust.list.length > 0;
+  var base = String(getSettings_().PAGE_URL || '').trim();
+  allSurveyRows_().forEach(function (s) {
+    var sh = sheetById_(s.recipientsId);
+    if (!sh) return;
+    var follows = s.def.followHolds === true;
+    var c = recipientCols_(sh);
+    if (!c.organization) return;
+    if (any) ensureColumns_(sh, follows ? [OWNER_COPY_HEADER, HOLD_COPY_HEADER] : [OWNER_COPY_HEADER]);
+    var n = sh.getLastRow() - 1;
+    if (n < 1) return;
+    var head = headerMap_(sh);
+    var col = function (k) { return sh.getRange(2, k, n, 1).getDisplayValues().map(function (r) { return String(r[0]).trim(); }); };
+    var info = col(c.organization).map(function (o) { return cust.byKey[customerKey(o)] || null; });
+    var tokens = c.token ? col(c.token) : [];
+    writeColumn_(sh, head[OWNER_COPY_HEADER], info.map(function (i) { return i ? i.owner : ''; }));
+    if (follows) {
+      writeColumn_(sh, head[HOLD_COPY_HEADER], info.map(function (i) { return i && i.hold ? 'Yes' : ''; }));
+      if (c.link && c.token) {
+        writeColumn_(sh, c.link, tokens.map(function (t, i) { return info[i] && info[i].hold ? HOLD_LINK_TEXT : linkFor_(t, base); }));
+      }
+    } else {
+      if (head[HOLD_COPY_HEADER]) writeColumn_(sh, head[HOLD_COPY_HEADER], info.map(function () { return ''; }));
+      if (c.link && c.token) {
+        var links = col(c.link);
+        if (links.indexOf(HOLD_LINK_TEXT) !== -1) {
+          writeColumn_(sh, c.link, links.map(function (l, i) { return l === HOLD_LINK_TEXT ? linkFor_(tokens[i], base) : l; }));
+        }
+      }
+    }
+  });
+}
+
 /* ---------- Admin ---------- */
 
 /** Who is asking: {email, name, google} for a signed-in admin, {google:false} for the admin key, or null. */
@@ -726,6 +820,7 @@ function admin_(body) {
     case 'get': return { ok: true, survey: requireSurvey_(body.id).def };
     case 'save': return withLock_(function () { return listResult_({ ok: true, survey: saveSurvey_(body.survey) }); });
     case 'recipients': return { ok: true, rows: readRecipients_(requireSurvey_(body.id)) };
+    case 'hold': return withLock_(function () { return setHold_(who, body); });
     case 'saveRecipients': return withLock_(function () { return listResult_({ ok: true, rows: saveRecipients_(requireSurvey_(body.id), body.rows || []) }); });
     case 'responses': return { ok: true, table: readResponses_(requireSurvey_(body.id)) };
     case 'senders': return senders_(who);
@@ -836,7 +931,9 @@ function sendPlan_(sv, kind) {
   var mainText = text_(em[kind]), fyiText = kind === 'invite' ? text_(em.fyi) : '';
   rows.forEach(function (r) {
     var why = '';
-    if (!r.token || !r.link) why = 'No link yet';
+    // First of all: a customer on hold gets nothing from a survey that follows the hold list.
+    if (holdCounts(sv.def, r.onHold)) why = 'On hold';
+    else if (!r.token || !r.link) why = 'No link yet';
     else if (!EMAIL_RE.test(r.email)) why = 'No email';
     else if (r.status === 'Submitted') why = 'Already answered';
     else if (kind === 'fyi' && !r.invited) why = 'Not invited yet';
@@ -847,7 +944,7 @@ function sendPlan_(sv, kind) {
     else if (kind === 'reminder' && r.reminded && now - new Date(r.reminded).getTime() < REMINDER_GAP_DAYS * 864e5) why = 'Reminded in the last ' + REMINDER_GAP_DAYS + ' days';
     if (!why) why = ownerSkipReason(mainText + (fyiText && parseCc(r.cc).list.length ? fyiText : ''), r);
     (why ? skip : go).push({ token: r.token, organization: r.organization, name: r.name, email: r.email, link: r.link, cc: r.cc, why: why,
-      owner: r.owner, ownerOk: r.ownerOk, ownerEmail: r.ownerEmail, bookingLink: r.bookingLink });
+      owner: r.owner, ownerOk: r.ownerOk, ownerEmail: r.ownerEmail, bookingLink: r.bookingLink, onHold: r.onHold });
   });
   return { go: go, skip: skip };
 }
@@ -1095,7 +1192,10 @@ function saveSurvey_(def) {
   }
   var resp = sheetById_(respId);
   if (resp) ensureColumns_(resp, responseHeaders_(def));
+  var followed = !!(row && row.def.followHolds === true);
   saveSurveyRow_(def, recId, respId);
+  // Turning "Skip customers on hold" on or off changes what this survey's Link cells should say.
+  if (followed !== (def.followHolds === true)) syncCustomers_();
   return def;
 }
 
@@ -1137,9 +1237,12 @@ function readRecipients_(s) {
   return vals.map(function (r) {
     var get = function (k) { return c[k] ? String(r[c[k] - 1]).trim() : ''; };
     // The customer's owner comes from the Customers and Owners tabs, matched by organization name.
-    var owner = ownerFor_(get('organization'));
+    // The hold is the customer's own, whatever this survey does with it (see holdCounts).
+    var cust = customerFor_(get('organization'));
+    var owner = cust.owner;
     return { token: get('token'), organization: get('organization'), name: get('name'), email: get('email'),
       owner: owner.name, ownerOk: owner.ok, ownerEmail: owner.email, bookingLink: owner.bookingLink, ownerNote: owner.note,
+      onHold: cust.hold, holdReason: cust.hold ? cust.reason : '', heldBy: cust.hold ? cust.by : '', heldAt: cust.hold ? cust.at : '',
       link: linkFor_(get('token'), base), status: get('status'), submitted: get('submitted'), invited: get('invited'), reminded: get('reminded'),
       cc: get('cc'), fyi: get('fyi'),
       firstOpened: get('firstOpened'), lastOpened: get('lastOpened'), visits: get('visits'), started: get('started') };
@@ -1199,6 +1302,7 @@ function saveRecipients_(s, rows) {
   if (out.length) sh.getRange(2, 1, out.length, width).setValues(out);
   CacheService.getScriptCache().removeAll(Object.keys(old).map(function (t) { return 'tok:' + t; }));
   customerChanges.forEach(function (ch) { setCustomer_(ch[0], ch[1]); });
+  syncCustomers_();
   return readRecipients_(s);
 }
 

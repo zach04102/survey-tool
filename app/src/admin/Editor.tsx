@@ -219,6 +219,11 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                   <TextIn label="Replies go to" value={emails.confirmation.replyTo} onChange={(v) => setEmails({ confirmation: { ...emails.confirmation, replyTo: v } })} placeholder="support@unitegps.com" />
                 </>}
               </div>
+              <div className="card">
+                <h3>Customers on hold</h3>
+                <Check label="Skip customers on hold" checked={survey.followHolds === true} onChange={(v) => set({ followHolds: v ? true : undefined })} />
+                <p className="ed-hint">Turn this on for check-ins. With it on, a customer on hold is skipped by this survey's invites, reminders and FYIs, and left out of its links. With it off, this survey ignores holds.</p>
+              </div>
               {(['invite', 'reminder'] as const).map((kind) => {
                 const em = emails[kind];
                 const title = kind === 'invite' ? 'Invite' : 'Reminder';
