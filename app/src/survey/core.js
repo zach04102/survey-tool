@@ -90,6 +90,67 @@ export function ratingStats(field, values) {
   return { count: count, low: low, average: average, text: average === null ? '' : average.toFixed(1) };
 }
 
+// ---------- Customers and owners ----------
+// A customer is matched across surveys by its organization name. Each customer can have an owner: the teammate
+// responsible for it, listed in the Sheet's Owners tab (Name | Email | Booking link).
+
+/** One key per customer: the organization name, ignoring capitals and extra spaces. '' when there is no name. */
+export function customerKey(name) {
+  return String(name === undefined || name === null ? '' : name).toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** The Customers tab's "On hold" cell: any text except blank, "no" or "false" counts as on hold. */
+export function isHoldText(text) {
+  var s = String(text === undefined || text === null ? '' : text).trim().toLowerCase();
+  return s !== '' && s !== 'no' && s !== 'false';
+}
+
+/**
+ * What we know about an owner name. `owners` is the Owners tab as [{ name, email, booking }].
+ * An owner is usable (ok) only when the name is in the tab with a valid email in `domain`; a booking link
+ * counts only when it starts with https://. `note` says what is missing, for the Recipients screen.
+ */
+export function ownerInfo(owners, name, domain) {
+  var out = { name: String(name || '').trim(), ok: false, email: '', bookingLink: '', note: '' };
+  var key = customerKey(name);
+  if (!key) return out;
+  var hit = null;
+  (owners || []).forEach(function (o) { if (!hit && customerKey(o.name) === key) hit = o; });
+  if (!hit) { out.note = 'Not in the Owners tab'; return out; }
+  out.name = String(hit.name).trim();
+  var email = String(hit.email || '').trim();
+  var dom = String(domain || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(email) || (dom && email.toLowerCase().slice(-(dom.length + 1)) !== '@' + dom)) {
+    out.note = dom ? 'Their email in the Owners tab must end in @' + dom : 'No valid email in the Owners tab';
+    return out;
+  }
+  out.ok = true;
+  out.email = email;
+  var link = String(hit.booking || '').trim();
+  if (/^https:\/\//i.test(link)) out.bookingLink = link;
+  else out.note = 'No booking link';
+  return out;
+}
+
+/** Does this email text use {owner} or {booking_link}? */
+export function usesOwnerVars(text) {
+  var t = String(text || '');
+  return t.indexOf('{owner}') !== -1 || t.indexOf('{booking_link}') !== -1;
+}
+
+/**
+ * Why a row can't get an email whose text uses {owner} or {booking_link}, or '' when it can.
+ * `row` carries ownerOk, owner and bookingLink (what readRecipients_ returns).
+ */
+export function ownerSkipReason(text, row) {
+  var t = String(text || '');
+  var needsLink = t.indexOf('{booking_link}') !== -1;
+  if (!needsLink && t.indexOf('{owner}') === -1) return '';
+  if (!row || !row.ownerOk) return 'No owner yet';
+  if (needsLink && !row.bookingLink) return 'No booking link for ' + row.owner;
+  return '';
+}
+
 // ---------- Rules ----------
 // A rule is { match: 'all' | 'any', conds: [{ field, op, value }] }.
 // ops: is, isNot, includes, notIncludes, startsWith, answered, empty
@@ -254,7 +315,8 @@ export function validate(survey, answers) {
 }
 
 // ---------- Text templates ----------
-// {fieldId} becomes that answer; also {organization}, {name}, {email} (the recipient) and {deadline}.
+// {fieldId} becomes that answer; also {organization}, {name}, {email} (the recipient), {deadline}, and
+// {owner} and {booking_link} (the customer's owner; blank when there is none).
 // Variants: { default: '...', variants: [{ when: rule, text: '...' }] } -> first matching variant wins.
 
 export function fillTemplate(text, survey, answers, extra) {
@@ -284,7 +346,9 @@ export function templateVars(survey, recipient) {
     organization: recipient.organization || '',
     name: recipient.name || '',
     email: recipient.email || '',
-    deadline: formatDeadline(survey.deadline)
+    deadline: formatDeadline(survey.deadline),
+    owner: recipient.owner || '',
+    booking_link: recipient.bookingLink || ''
   };
 }
 
@@ -300,6 +364,19 @@ export function summaryRows(survey, answers, recipient, fieldIds) {
     if (val) rows.push([shortLabel(f), val]);
   });
   return rows;
+}
+
+/**
+ * A button's address with {owner}, {booking_link} and other placeholders filled in.
+ * An address that used a placeholder and comes out empty, or as anything but a web or mail link, gives ''
+ * so the button is hidden. An address with no placeholder is returned as it is.
+ */
+export function fillUrl(url, survey, answers, vars) {
+  var raw = String(url || '').trim();
+  if (raw.indexOf('{') === -1) return raw;
+  var out = fillTemplate(raw, survey, answers, vars).trim();
+  if (out === raw) return raw;
+  return /^(https?:\/\/|mailto:)/i.test(out) ? out : '';
 }
 
 /** Fields that drive a section's progress: its required fields, or all its inputs if none are required. */

@@ -13,6 +13,13 @@
  *                         | First opened at | Last opened at | Visits | Started at
  *   <survey> Responses  — Submitted at | Updated at | Token | <org label> | one column per question
  * A rating question (1 to 5) is saved as a real number, so AVERAGE and other formulas work on its column.
+ *   Owners     — Name | Email | Booking link. Your team, filled in by hand. Shared by every survey.
+ *   Customers  — Customer | Owner | On hold | Hold reason | Held by | Held at. Written by the app; hand edits are obeyed too.
+ * Owners and customers: a customer is matched to a Recipients row by its organization name, ignoring capitals and
+ * extra spaces, so an owner applies in every survey that lists the customer. An owner is usable only when the
+ * name is in Owners with a valid ADMIN_DOMAIN email; a booking link counts only when it starts with https://.
+ * Emails can use {owner} and {booking_link}, replies can go to each customer's owner, and a low rating emails
+ * the owner. If the two tabs don't exist yet, everything works as if nobody had an owner.
  * Link-open tracking (the last four Recipients columns): First opened at is set the first time the link's page
  * loads, Last opened at and Visits on each visit (a new visit = more than 30 minutes after the last one), and
  * Started at on the first answer change. Nothing is recorded for a survey that isn't Open, an invalid link, or
@@ -31,7 +38,9 @@
  * admin key while ALLOW_ADMIN_KEY is TRUE. See README > Google sign-in.
  */
 
-var TABS = { surveys: 'Surveys', settings: 'Settings' };
+var TABS = { surveys: 'Surveys', settings: 'Settings', owners: 'Owners', customers: 'Customers' };
+var OWNER_HEADERS = ['Name', 'Email', 'Booking link'];
+var CUSTOMER_HEADERS = ['Customer', 'Owner', 'On hold', 'Hold reason', 'Held by', 'Held at'];
 var SURVEY_HEADERS = ['ID', 'Title', 'Status', 'Recipients tab ID', 'Responses tab ID', 'Updated', 'Definition'];
 var RECIPIENT_COLS = {
   token: ['Token'],
@@ -90,6 +99,7 @@ function onOpen() {
  * Responses tabs and tokens), and creates the admin key.
  */
 function setupSurveyTool() {
+  REQ_ = {};
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   PropertiesService.getScriptProperties().setProperty('SPREADSHEET_ID', ss.getId());
   ensureTab_(ss, TABS.surveys, SURVEY_HEADERS);
@@ -107,6 +117,9 @@ function setupSurveyTool() {
     if (rec) ensureColumns_(rec, TRACK_HEADERS);
   });
   ensureTab_(ss, SEND_LOG_TAB, SEND_LOG_HEADERS);
+  // Shared by every survey: the team (filled in by hand) and each customer's owner and hold.
+  ensureTab_(ss, TABS.owners, OWNER_HEADERS);
+  ensureTab_(ss, TABS.customers, CUSTOMER_HEADERS);
   // Asks for Gmail permission here (in the Sheet) rather than failing later on the admin page.
   try { sendAsList_(); } catch (e) { Logger.log('Gmail not ready: ' + e); }
 
@@ -212,6 +225,14 @@ function loadForToken_(token, preview) {
     recipient: { name: found.recipient.name, email: found.recipient.email, organization: found.recipient.organization },
     existing: readResponse_(found.survey, found.responses, token)
   };
+  // The owner's name and booking link go to the page only when the survey uses {owner} or {booking_link},
+  // and never their email. A problem here must never get in the way of showing the form.
+  try {
+    if (usesOwnerVars(JSON.stringify(pub))) {
+      var owner = ownerFor_(found.recipient.organization);
+      if (owner.ok) { out.recipient.owner = owner.name; out.recipient.bookingLink = owner.bookingLink; }
+    }
+  } catch (err0) { console.error('Owner not added: ' + err0); }
   // Recording the open must never get in the way of showing the form.
   if (!preview) {
     try { recordOpen_(found); } catch (err) { console.error('Open not recorded: ' + err); }
@@ -291,15 +312,33 @@ function submit_(token, data) {
   var problems = validate(survey, answers);
   if (problems.length) throw new Error(problems.map(function (p) { return p[1]; }).join(' '));
 
+  // The owner is looked up only when something needs it: a low score, or text that uses {owner} / {booking_link}.
+  var lows = lowScores(survey, answers);
+  var recipient = found.recipient, customer = null;
+  if (lows.length || usesOwnerVars(JSON.stringify(survey))) {
+    try {
+      customer = customerFor_(found.recipient.organization);
+      if (customer.owner.ok) {
+        recipient = { organization: recipient.organization, name: recipient.name, email: recipient.email,
+          owner: customer.owner.name, bookingLink: customer.owner.bookingLink };
+      }
+    } catch (err0) { console.error('Owner not found: ' + err0); }
+  }
+
+  var before = null;
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
+    // The answer saved before this one decides whether a low score is news (see lowScoreAlert_).
+    if (lows.length) { try { before = readResponse_(survey, found.responses, token); } catch (err1) { console.error('Earlier answer not read: ' + err1); } }
     writeResponse_(survey, found, token, answers);
   } finally {
     lock.releaseLock();
   }
 
-  try { sendEmails_(survey, found.recipient, answers); } catch (err) { console.error('Email failed: ' + err); }
+  try { sendEmails_(survey, recipient, answers); } catch (err) { console.error('Email failed: ' + err); }
+  // On its own: a failed alert never affects the submit or the other emails.
+  try { lowScoreAlert_(survey, found.recipient, customer, answers, before, lows); } catch (err2) { console.error('Low-score alert failed: ' + err2); }
   return { ok: true };
 }
 
@@ -423,6 +462,208 @@ function sendEmails_(survey, recipient, answers) {
       body: head + '\n\n' + summary + '\n\n' + ss_().getUrl()
     });
   }
+}
+
+/** The valid addresses in a comma-separated list, joined back with commas. */
+function validEmails_(text) {
+  return String(text || '').split(/[,;\s]+/).filter(function (x) { return EMAIL_RE.test(x); }).join(', ');
+}
+
+/**
+ * Emails the customer's owner when a submitted rating is low. With no usable owner it goes to the survey's
+ * fallback address (emails.lowScore.to), then its "To your team" address. One alert per submission, even with
+ * two low ratings. Answering again with the same low score sends nothing; a different low score does.
+ * No reply-to, so nobody replies to the customer by accident. emails.lowScore missing means on.
+ */
+function lowScoreAlert_(survey, recipient, customer, answers, before, lows) {
+  if (!lows || !lows.length) return;
+  var em = survey.emails || {};
+  var ls = em.lowScore || {};
+  if (ls.enabled === false) return;
+  var news = lows.some(function (x) { return !before || ratingValue(before[x.field.id]) !== x.value; });
+  if (!news) return;
+  var owner = customer ? customer.owner : null;
+  var to = owner && owner.ok ? owner.email : (validEmails_(ls.to) || validEmails_((em.notification || {}).to));
+  if (!to) return;
+  var who = recipient.organization || recipient.name || 'Someone';
+  var lines = [who + ' gave a low score on "' + survey.title + '".', '',
+    'Who answered: ' + (recipient.name || '(no name)') + (recipient.email ? ' <' + recipient.email + '>' : ''),
+    'Owner: ' + (owner && owner.ok ? owner.name : 'No owner yet')];
+  if (customer && customer.hold) lines.push('On hold: ' + (customer.reason || '(no reason given)'));
+  lines.push('', 'Their answers:',
+    summaryRows(survey, answers, recipient, []).map(function (r) { return r[0] + ': ' + r[1]; }).join('\n'),
+    '', ss_().getUrl());
+  MailApp.sendEmail({
+    to: to,
+    name: 'Survey tool',
+    subject: 'Low score: ' + who + ', ' + displayValue(lows[0].field, lows[0].value),
+    body: lines.join('\n')
+  });
+}
+
+/* ---------- Owners and customers ---------- */
+
+/** A tab's rows as display text, with its header map. Null when the tab doesn't exist. */
+function readTab_(name) {
+  var sh = ss_().getSheetByName(name);
+  if (!sh) return null;
+  var head = headerMap_(sh);
+  var rows = sh.getLastRow() > 1 && sh.getLastColumn() > 0
+    ? sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).getDisplayValues() : [];
+  return { sheet: sh, head: head, rows: rows };
+}
+
+/** The Owners tab as [{ name, email, booking }]. Read at most once per request; [] when the tab is missing. */
+function owners_() {
+  if (REQ_.owners) return REQ_.owners;
+  var t = readTab_(TABS.owners);
+  var out = [];
+  if (t && t.head['Name']) {
+    t.rows.forEach(function (r) {
+      var get = function (h) { return t.head[h] ? String(r[t.head[h] - 1]).trim() : ''; };
+      if (get('Name')) out.push({ name: get('Name'), email: get('Email'), booking: get('Booking link') });
+    });
+  }
+  REQ_.owners = out;
+  return out;
+}
+
+/**
+ * The Customers tab: `list` has one entry per row, `byKey` one per customer (see customerKey). A customer listed
+ * twice is merged: the first owner found, and one hold is enough. Read at most once per request; empty when the
+ * tab is missing. Anything that writes to the tab clears REQ_.customers.
+ */
+function customers_() {
+  if (REQ_.customers) return REQ_.customers;
+  var t = readTab_(TABS.customers);
+  var out = { list: [], byKey: {} };
+  if (t && t.head['Customer']) {
+    t.rows.forEach(function (r, i) {
+      var get = function (h) { return t.head[h] ? String(r[t.head[h] - 1]).trim() : ''; };
+      var key = customerKey(get('Customer'));
+      if (!key) return;
+      var c = { row: i + 2, key: key, name: get('Customer'), owner: get('Owner'), hold: isHoldText(get('On hold')),
+        reason: get('Hold reason'), by: get('Held by'), at: get('Held at') };
+      out.list.push(c);
+      var m = out.byKey[key];
+      if (!m) { out.byKey[key] = { key: key, name: c.name, owner: c.owner, hold: c.hold, reason: c.hold ? c.reason : '', by: c.hold ? c.by : '', at: c.hold ? c.at : '' }; return; }
+      if (!m.owner) m.owner = c.owner;
+      if (c.hold && !m.hold) { m.hold = true; m.reason = c.reason; m.by = c.by; m.at = c.at; }
+    });
+  }
+  REQ_.customers = out;
+  return out;
+}
+
+/** A customer's owner (see ownerInfo) for an organization name. */
+function ownerFor_(organization) {
+  return customerFor_(organization).owner;
+}
+
+/** A customer's owner and hold for an organization name. */
+function customerFor_(organization) {
+  var c = customers_().byKey[customerKey(organization)];
+  return { owner: ownerInfo(owners_(), c ? c.owner : '', setting_(getSettings_(), 'ADMIN_DOMAIN')),
+    hold: !!(c && c.hold), reason: c ? c.reason : '', by: c ? c.by : '', at: c ? c.at : '' };
+}
+
+/** The Owners tab for the admin side: each person with whether they are usable and why not. */
+function ownersForAdmin_() {
+  var domain = setting_(getSettings_(), 'ADMIN_DOMAIN');
+  var seen = {};
+  return owners_().filter(function (o) { var k = customerKey(o.name); if (seen[k]) return false; seen[k] = true; return true; })
+    .map(function (o) { var i = ownerInfo(owners_(), o.name, domain); return { name: i.name, email: i.email, ok: i.ok, bookingLink: i.bookingLink, note: i.note }; });
+}
+
+/** The Owners tab as text, for the test fingerprint: changing the tab needs a new test (see sendSig_). */
+function ownersSig_() {
+  return JSON.stringify(owners_().map(function (o) { return [o.name, o.email, o.booking]; }));
+}
+
+/**
+ * Writes values for one customer in the Customers tab, by header: { 'Owner': 'Sam Owner' }. Every row of that
+ * customer is updated; a customer not listed yet gets a new row. Creates the tab if it isn't there.
+ */
+function setCustomer_(name, patch) {
+  var sh = ss_().getSheetByName(TABS.customers) || ensureTab_(ss_(), TABS.customers, CUSTOMER_HEADERS);
+  var cols = ensureColumns_(sh, CUSTOMER_HEADERS);
+  var key = customerKey(name);
+  if (!key) return;
+  var hits = [];
+  if (sh.getLastRow() > 1) {
+    sh.getRange(2, cols['Customer'], sh.getLastRow() - 1, 1).getDisplayValues().forEach(function (r, i) {
+      if (customerKey(r[0]) === key) hits.push(i + 2);
+    });
+  }
+  if (!hits.length) {
+    var row = sh.getLastRow() + 1;
+    sh.getRange(row, cols['Customer']).setValue(asText_(String(name).trim()));
+    hits.push(row);
+  }
+  Object.keys(patch).forEach(function (h) {
+    hits.forEach(function (row) {
+      var v = patch[h];
+      sh.getRange(row, cols[h]).setValue(typeof v === 'string' ? asText_(v) : v);
+    });
+  });
+  REQ_.customers = null;
+}
+
+/**
+ * Works out what a saved recipient list changes in the Customers tab, before anything is written:
+ *  - a row that sends an `owner` different from the customer's current one sets it (a name that isn't in the
+ *    Owners tab is refused, and so are two different owners for one customer);
+ *  - renaming a customer in a saved row copies its owner and its hold to the new name when the new name has
+ *    none, so a rename can never drop a hold.
+ * Returns a list of [customer name, patch] for setCustomer_.
+ */
+function customerChanges_(rows, oldOrgByToken) {
+  var cust = customers_();
+  var owners = owners_();
+  var sent = {};
+  rows.forEach(function (r) {
+    if (r.owner === undefined || r.owner === null) return;
+    var org = String(r.organization || '').trim();
+    var key = customerKey(org);
+    var owner = String(r.owner).trim();
+    if (!key) {
+      if (owner) throw new Error('Add an organization name for ' + (r.name || r.email || 'the row') + ' before picking an owner.');
+      return;
+    }
+    if (sent[key] && customerKey(sent[key].owner) !== customerKey(owner)) throw new Error('"' + org + '" is on the list with two different owners. Pick one owner for it.');
+    if (!sent[key]) sent[key] = { name: org, owner: owner };
+  });
+  var changes = [];
+  var pending = {};
+  Object.keys(sent).forEach(function (key) {
+    var cur = cust.byKey[key] ? cust.byKey[key].owner : '';
+    if (customerKey(cur) === customerKey(sent[key].owner)) return;
+    var name = sent[key].owner;
+    if (name) {
+      var hit = null;
+      owners.forEach(function (o) { if (!hit && customerKey(o.name) === customerKey(name)) hit = o; });
+      if (!hit) throw new Error('"' + name + '" isn\'t in the Owners tab. Add them there first.');
+      name = hit.name;
+    }
+    changes.push([cust.byKey[key] ? cust.byKey[key].name : sent[key].name, { 'Owner': name }]);
+    pending[key] = true;
+  });
+  rows.forEach(function (r) {
+    var token = String(r.token || '').trim();
+    if (!token || !Object.prototype.hasOwnProperty.call(oldOrgByToken, token)) return;
+    var org = String(r.organization || '').trim();
+    var from = customerKey(oldOrgByToken[token]), to = customerKey(org);
+    if (!from || !to || from === to) return;
+    var src = cust.byKey[from], dst = cust.byKey[to];
+    if (!src) return;
+    var patch = {};
+    if (src.owner && !(dst && dst.owner) && !pending[to]) patch['Owner'] = src.owner;
+    if (src.hold && !(dst && dst.hold)) {
+      patch['On hold'] = 'Yes'; patch['Hold reason'] = src.reason; patch['Held by'] = src.by; patch['Held at'] = src.at;
+    }
+    if (Object.keys(patch).length) changes.push([dst ? dst.name : org, patch]);
+  });
+  return changes;
 }
 
 /* ---------- Admin ---------- */
@@ -557,7 +798,13 @@ function sender_(who, body) {
   var name = String(body.fromName || '').replace(/[\r\n"<>]/g, '').trim().slice(0, 80);
   var replyTo = String(body.replyTo || '').trim();
   if (replyTo && !EMAIL_RE.test(replyTo)) throw new Error('Check the reply-to address.');
-  return { from: from, name: name, replyTo: replyTo };
+  // replyOwners: each customer's replies go to their owner; everyone else's go to replyTo.
+  return { from: from, name: name, replyTo: replyTo, replyOwners: body.replyOwners === true };
+}
+
+/** Where replies to one row's email go: its owner when replies go to owners and it has a usable one. */
+function replyFor_(snd, r) {
+  return snd.replyOwners && r && r.ownerOk && r.ownerEmail ? r.ownerEmail : snd.replyTo;
 }
 
 function sendVars_(def, r, snd, person) {
@@ -565,6 +812,8 @@ function sendVars_(def, r, snd, person) {
   v.link = person ? '' : r.link;
   v.title = def.title || '';
   v.sender = snd.name;
+  v.owner = r.ownerOk ? r.owner : '';
+  v.booking_link = r.ownerOk ? (r.bookingLink || '') : '';
   var cc = ccVars(parseCc(r.cc).list, person || null);
   v.cc_names = cc.cc_names; v.cc_line = cc.cc_line; v.cc_name = cc.cc_name;
   return v;
@@ -580,6 +829,11 @@ function sendPlan_(sv, kind) {
   var rows = readRecipients_(sv);
   var now = Date.now();
   var go = [], skip = [];
+  // An email that uses {owner} or {booking_link} skips rows that can't fill it in. Invites also check the FYI
+  // email for rows with CCs.
+  var em = sv.def.emails || {};
+  var text_ = function (t) { return t ? String(t.subject || '') + String(t.body || '') : ''; };
+  var mainText = text_(em[kind]), fyiText = kind === 'invite' ? text_(em.fyi) : '';
   rows.forEach(function (r) {
     var why = '';
     if (!r.token || !r.link) why = 'No link yet';
@@ -591,7 +845,9 @@ function sendPlan_(sv, kind) {
     else if (kind === 'invite' && r.invited) why = 'Already invited';
     else if (kind === 'reminder' && !r.invited) why = 'Not invited yet';
     else if (kind === 'reminder' && r.reminded && now - new Date(r.reminded).getTime() < REMINDER_GAP_DAYS * 864e5) why = 'Reminded in the last ' + REMINDER_GAP_DAYS + ' days';
-    (why ? skip : go).push({ token: r.token, organization: r.organization, name: r.name, email: r.email, link: r.link, cc: r.cc, why: why });
+    if (!why) why = ownerSkipReason(mainText + (fyiText && parseCc(r.cc).list.length ? fyiText : ''), r);
+    (why ? skip : go).push({ token: r.token, organization: r.organization, name: r.name, email: r.email, link: r.link, cc: r.cc, why: why,
+      owner: r.owner, ownerOk: r.ownerOk, ownerEmail: r.ownerEmail, bookingLink: r.bookingLink });
   });
   return { go: go, skip: skip };
 }
@@ -600,10 +856,17 @@ function testKey_(who, def, kind) {
   return 'test:' + who.email + ':' + def.id + ':' + kind;
 }
 
-/** A fingerprint of exactly what would be sent: templates plus sender. Changing any of them needs a new test. */
+/**
+ * A fingerprint of exactly what would be sent: templates plus sender. Changing any of them needs a new test.
+ * When replies go to owners, or the email uses {owner} or {booking_link}, the Owners tab is part of it too, so
+ * a change there needs a new test. Without any of that the fingerprint is what it always was.
+ */
 function sendSig_(tpl, snd, fyi) {
   var parts = [tpl.subject, tpl.body, snd.from, snd.name, snd.replyTo];
   if (fyi) parts.push(fyi.subject, fyi.body);
+  if (snd.replyOwners || usesOwnerVars(tpl.subject + tpl.body + (fyi ? fyi.subject + fyi.body : ''))) {
+    parts.push('owners', snd.replyOwners ? 'replies to owners' : '', ownersSig_());
+  }
   var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(parts), Utilities.Charset.UTF_8);
   return Utilities.base64Encode(bytes);
 }
@@ -634,7 +897,7 @@ function sendTest_(who, body) {
   var ccs = parseCc(sample.cc).list;
   if (kind === 'fyi') {
     var m = renderEmail_(def, tpl, sendVars_(def, sample, snd, ccs[0] || { name: 'Sample CC', email: who.email }));
-    gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: who.email, subject: '[Test FYI] ' + m.subject,
+    gmailSend_({ from: snd.from, name: snd.name, replyTo: replyFor_(snd, sample), to: who.email, subject: '[Test FYI] ' + m.subject,
       body: '(Test: this is what ' + (ccs[0] ? ccs[0].name || ccs[0].email : 'a CC') + ' at ' + who_ + ' would get.)\n\n' + m.body });
     log.push([new Date(), def.title, 'fyi test', who.email, snd.from, who.email, sample.organization || '', 'Sent']);
   } else {
@@ -642,14 +905,15 @@ function sendTest_(who, body) {
     var testVars = sendVars_(def, sample, snd);
     testVars.link = previewLink_(testVars.link);
     var e = renderEmail_(def, tpl, testVars);
-    gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: who.email,
+    // The test uses the sample row's owner (their name, booking link and reply-to), so those can be checked.
+    gmailSend_({ from: snd.from, name: snd.name, replyTo: replyFor_(snd, sample), to: who.email,
       subject: '[Test] ' + e.subject,
       body: '(Test: this is what ' + who_ + ' would get. Their link works, so don\'t submit through it.)\n\n' + e.body });
     log.push([new Date(), def.title, kind + ' test', who.email, snd.from, who.email, sample.organization || '', 'Sent']);
     if (fyi) {
       var cc0 = ccs[0] || { name: 'Sample CC', email: who.email };
       var f = renderEmail_(def, fyi, sendVars_(def, sample, snd, cc0));
-      gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: who.email, subject: '[Test FYI] ' + f.subject,
+      gmailSend_({ from: snd.from, name: snd.name, replyTo: replyFor_(snd, sample), to: who.email, subject: '[Test FYI] ' + f.subject,
         body: '(Test: each CC at ' + who_ + ' gets this, with no link. This one is what ' + (cc0.name || cc0.email) + ' would get.)\n\n' + f.body });
       log.push([new Date(), def.title, 'fyi test', who.email, snd.from, who.email, sample.organization || '', 'Sent']);
     }
@@ -666,7 +930,7 @@ function sendFyis_(def, fyi, r, snd, who, sh, c, log) {
     var result = 'Sent';
     try {
       var m = renderEmail_(def, fyi, sendVars_(def, r, snd, p));
-      gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: p.email, subject: m.subject, body: m.body });
+      gmailSend_({ from: snd.from, name: snd.name, replyTo: replyFor_(snd, r), to: p.email, subject: m.subject, body: m.body });
     } catch (e) {
       result = 'Failed: ' + (e && e.message ? e.message : e);
       failed.push({ token: r.token, organization: r.organization, email: p.email, error: String(e && e.message ? e.message : e), fyi: true });
@@ -723,7 +987,7 @@ function sendBatch_(who, body) {
     var result = 'Sent';
     try {
       var m = renderEmail_(def, tpl, sendVars_(def, r, snd));
-      gmailSend_({ from: snd.from, name: snd.name, replyTo: snd.replyTo, to: r.email, subject: m.subject, body: m.body });
+      gmailSend_({ from: snd.from, name: snd.name, replyTo: replyFor_(snd, r), to: r.email, subject: m.subject, body: m.body });
       // Mark right away, so a retry or a second click never sends to the same person twice.
       var row = findRowByValue_(sh, c.token, r.token);
       if (row) sh.getRange(row, kind === 'invite' ? c.invited : c.reminded).setValue(new Date());
@@ -776,7 +1040,14 @@ function pageData_(body) {
   var out = { ok: true };
   var sv = body.id ? requireSurvey_(body.id) : null;
   if (parts.indexOf('survey') !== -1) out.survey = sv.def;
-  if (parts.indexOf('recipients') !== -1) out.rows = readRecipients_(sv);
+  if (parts.indexOf('recipients') !== -1) {
+    out.rows = readRecipients_(sv);
+    // For the Owner dropdown: the team, and the owner each customer already has (also in other surveys).
+    out.owners = ownersForAdmin_();
+    out.customerOwners = {};
+    var byKey = customers_().byKey;
+    Object.keys(byKey).forEach(function (k) { if (byKey[k].owner) out.customerOwners[k] = byKey[k].owner; });
+  }
   if (parts.indexOf('responses') !== -1) out.table = readResponses_(sv);
   if (parts.indexOf('list') !== -1) listResult_(out);
   return out;
@@ -865,7 +1136,10 @@ function readRecipients_(s) {
   var vals = sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).getDisplayValues();
   return vals.map(function (r) {
     var get = function (k) { return c[k] ? String(r[c[k] - 1]).trim() : ''; };
+    // The customer's owner comes from the Customers and Owners tabs, matched by organization name.
+    var owner = ownerFor_(get('organization'));
     return { token: get('token'), organization: get('organization'), name: get('name'), email: get('email'),
+      owner: owner.name, ownerOk: owner.ok, ownerEmail: owner.email, bookingLink: owner.bookingLink, ownerNote: owner.note,
       link: linkFor_(get('token'), base), status: get('status'), submitted: get('submitted'), invited: get('invited'), reminded: get('reminded'),
       cc: get('cc'), fyi: get('fyi'),
       firstOpened: get('firstOpened'), lastOpened: get('lastOpened'), visits: get('visits'), started: get('started') };
@@ -876,6 +1150,7 @@ function readRecipients_(s) {
  * Replace the recipient list with `rows`. Rows keep their token (so links never change);
  * new rows get one. Removing a row disables its link but keeps any answers in Responses.
  * Columns the page doesn't send (Invited at, the link-open tracking columns, your own) are kept as they are.
+ * A row that sends an `owner` different from its customer's current one updates the Customers tab (see customerChanges_).
  */
 function saveRecipients_(s, rows) {
   var sh = sheetById_(s.recipientsId);
@@ -900,6 +1175,10 @@ function saveRecipients_(s, rows) {
       var t = String(r[c.token - 1]).trim(); if (t) old[t] = r;
     });
   }
+  // Checked before anything is written, so a refused owner leaves the list as it was.
+  var oldOrgs = {};
+  Object.keys(old).forEach(function (t) { oldOrgs[t] = String(old[t][c.organization - 1]); });
+  var customerChanges = customerChanges_(rows, oldOrgs);
   var base = String(getSettings_().PAGE_URL || '').trim();
   var seen = {};
   var out = rows.map(function (r) {
@@ -919,6 +1198,7 @@ function saveRecipients_(s, rows) {
   if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, width).clearContent();
   if (out.length) sh.getRange(2, 1, out.length, width).setValues(out);
   CacheService.getScriptCache().removeAll(Object.keys(old).map(function (t) { return 'tok:' + t; }));
+  customerChanges.forEach(function (ch) { setCustomer_(ch[0], ch[1]); });
   return readRecipients_(s);
 }
 
@@ -1226,6 +1506,67 @@ function ratingStats(field, values) {
   return { count: count, low: low, average: average, text: average === null ? '' : average.toFixed(1) };
 }
 
+// ---------- Customers and owners ----------
+// A customer is matched across surveys by its organization name. Each customer can have an owner: the teammate
+// responsible for it, listed in the Sheet's Owners tab (Name | Email | Booking link).
+
+/** One key per customer: the organization name, ignoring capitals and extra spaces. '' when there is no name. */
+function customerKey(name) {
+  return String(name === undefined || name === null ? '' : name).toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** The Customers tab's "On hold" cell: any text except blank, "no" or "false" counts as on hold. */
+function isHoldText(text) {
+  var s = String(text === undefined || text === null ? '' : text).trim().toLowerCase();
+  return s !== '' && s !== 'no' && s !== 'false';
+}
+
+/**
+ * What we know about an owner name. `owners` is the Owners tab as [{ name, email, booking }].
+ * An owner is usable (ok) only when the name is in the tab with a valid email in `domain`; a booking link
+ * counts only when it starts with https://. `note` says what is missing, for the Recipients screen.
+ */
+function ownerInfo(owners, name, domain) {
+  var out = { name: String(name || '').trim(), ok: false, email: '', bookingLink: '', note: '' };
+  var key = customerKey(name);
+  if (!key) return out;
+  var hit = null;
+  (owners || []).forEach(function (o) { if (!hit && customerKey(o.name) === key) hit = o; });
+  if (!hit) { out.note = 'Not in the Owners tab'; return out; }
+  out.name = String(hit.name).trim();
+  var email = String(hit.email || '').trim();
+  var dom = String(domain || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(email) || (dom && email.toLowerCase().slice(-(dom.length + 1)) !== '@' + dom)) {
+    out.note = dom ? 'Their email in the Owners tab must end in @' + dom : 'No valid email in the Owners tab';
+    return out;
+  }
+  out.ok = true;
+  out.email = email;
+  var link = String(hit.booking || '').trim();
+  if (/^https:\/\//i.test(link)) out.bookingLink = link;
+  else out.note = 'No booking link';
+  return out;
+}
+
+/** Does this email text use {owner} or {booking_link}? */
+function usesOwnerVars(text) {
+  var t = String(text || '');
+  return t.indexOf('{owner}') !== -1 || t.indexOf('{booking_link}') !== -1;
+}
+
+/**
+ * Why a row can't get an email whose text uses {owner} or {booking_link}, or '' when it can.
+ * `row` carries ownerOk, owner and bookingLink (what readRecipients_ returns).
+ */
+function ownerSkipReason(text, row) {
+  var t = String(text || '');
+  var needsLink = t.indexOf('{booking_link}') !== -1;
+  if (!needsLink && t.indexOf('{owner}') === -1) return '';
+  if (!row || !row.ownerOk) return 'No owner yet';
+  if (needsLink && !row.bookingLink) return 'No booking link for ' + row.owner;
+  return '';
+}
+
 // ---------- Rules ----------
 // A rule is { match: 'all' | 'any', conds: [{ field, op, value }] }.
 // ops: is, isNot, includes, notIncludes, startsWith, answered, empty
@@ -1390,7 +1731,8 @@ function validate(survey, answers) {
 }
 
 // ---------- Text templates ----------
-// {fieldId} becomes that answer; also {organization}, {name}, {email} (the recipient) and {deadline}.
+// {fieldId} becomes that answer; also {organization}, {name}, {email} (the recipient), {deadline}, and
+// {owner} and {booking_link} (the customer's owner; blank when there is none).
 // Variants: { default: '...', variants: [{ when: rule, text: '...' }] } -> first matching variant wins.
 
 function fillTemplate(text, survey, answers, extra) {
@@ -1420,7 +1762,9 @@ function templateVars(survey, recipient) {
     organization: recipient.organization || '',
     name: recipient.name || '',
     email: recipient.email || '',
-    deadline: formatDeadline(survey.deadline)
+    deadline: formatDeadline(survey.deadline),
+    owner: recipient.owner || '',
+    booking_link: recipient.bookingLink || ''
   };
 }
 
@@ -1436,6 +1780,19 @@ function summaryRows(survey, answers, recipient, fieldIds) {
     if (val) rows.push([shortLabel(f), val]);
   });
   return rows;
+}
+
+/**
+ * A button's address with {owner}, {booking_link} and other placeholders filled in.
+ * An address that used a placeholder and comes out empty, or as anything but a web or mail link, gives ''
+ * so the button is hidden. An address with no placeholder is returned as it is.
+ */
+function fillUrl(url, survey, answers, vars) {
+  var raw = String(url || '').trim();
+  if (raw.indexOf('{') === -1) return raw;
+  var out = fillTemplate(raw, survey, answers, vars).trim();
+  if (out === raw) return raw;
+  return /^(https?:\/\/|mailto:)/i.test(out) ? out : '';
 }
 
 /** Fields that drive a section's progress: its required fields, or all its inputs if none are required. */

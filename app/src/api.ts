@@ -85,7 +85,14 @@ export interface SurveySummary {
 }
 export interface RecipientRow { token: string; organization: string; name: string; email: string; link: string; status: string; submitted: string; invited?: string; reminded?: string; cc?: string; fyi?: string;
   /** Link-open tracking, as shown in the Sheet (same format as Invited at). `visits` is a number as text. */
-  firstOpened?: string; lastOpened?: string; visits?: string; started?: string }
+  firstOpened?: string; lastOpened?: string; visits?: string; started?: string;
+  /**
+   * The customer's owner, from the Customers and Owners tabs (matched by organization name). `ownerOk` is false
+   * when there is none or they can't be used; `ownerNote` says why ("Not in the Owners tab", "No booking link").
+   */
+  owner?: string; ownerOk?: boolean; ownerEmail?: string; bookingLink?: string; ownerNote?: string }
+/** One person in the Owners tab, as the admin side sees them. */
+export interface OwnerOption { name: string; email: string; ok: boolean; bookingLink: string; note: string }
 export interface AdminError { ok: false; error: string }
 
 export class AuthError extends Error {}

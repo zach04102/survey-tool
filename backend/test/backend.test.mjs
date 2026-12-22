@@ -2,6 +2,7 @@
 //   node scripts/build-gs.mjs && node --test backend/test/
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { load, legacySheet } from './mock.mjs';
 
 const TOKEN = 'b069a69e0ed64e5e';
@@ -845,4 +846,376 @@ test('rating: average and low count for a few scores, none, and blanks', () => {
   assert.deepEqual(stats(['1', '2', '3', '4']).slice(0, 2), [4, 3]);
   const low1 = gs.ctx.ratingStats({ ...f, lowAt: 1 }, ['1', '2', '3']);
   assert.equal(low1.low, 1);
+});
+
+/* ---------- Customer owners ---------- */
+
+const SAM = ['Sam Owner', 'owner@unitegps.com', 'https://example.org/book'];
+const PAT = ['Pat Second', 'second@unitegps.com', 'https://example.org/pat'];
+function addOwners(ss, ...people) {
+  people.forEach((p) => ss.getSheetByName('Owners').appendRow(p));
+}
+/** The Customers tab as { customer name: { header: value } }. */
+function customers(ss) {
+  const t = ss.getSheetByName('Customers').table();
+  return Object.fromEntries(t.slice(1).map((r) => [r[0], Object.fromEntries(t[0].map((h, i) => [h, r[i] ?? '']))]));
+}
+const INVITE = { subject: 'Checking in with {organization}', body: 'Hi {name},\n\n{link}\n\nBook a call: {booking_link}\n\nThanks,\n{owner}' };
+const REMINDER = { subject: 'Following up with {organization}', body: 'Hi {name}, {link}\n\nThanks,\n{owner}' };
+/** The check-in survey with owner emails, four customers, and Sam and Pat in the Owners tab. */
+function ownerSetup(over = {}) {
+  const t = sendSetup();
+  addOwners(t.ss, SAM, PAT);
+  const base = checkIn();
+  const c = checkInSetup(t, ['Sample District', 'Second District', 'Third District', 'Fourth District'],
+    { emails: { ...base.emails, invite: INVITE, reminder: REMINDER }, ...over });
+  const save = (rows) => t.admin('saveRecipients', { id: 'check-in', rows });
+  const row = (org, rows) => (rows || t.admin('recipients', { id: 'check-in' }).rows).find((r) => r.organization === org);
+  return { ...t, ...c, save, row };
+}
+
+test('setup makes the Owners and Customers tabs', () => {
+  const { ss, gs } = setup();
+  assert.deepEqual(ss.getSheetByName('Owners').table(), [['Name', 'Email', 'Booking link']]);
+  assert.deepEqual(ss.getSheetByName('Customers').table(), [['Customer', 'Owner', 'On hold', 'Hold reason', 'Held by', 'Held at']]);
+  addOwners(ss, SAM);
+  gs.ctx.setupSurveyTool();
+  assert.equal(ss.getSheetByName('Owners').table().length, 2, 'running it again keeps what was typed in');
+});
+
+test('owners: picking one updates Customers, applies in every survey, and ignores capitals and spacing', () => {
+  const t = ownerSetup();
+  const { ss, admin, rows, save, row } = t;
+  rows[0].owner = 'Sam Owner';
+  const saved = save(rows);
+  assert.equal(saved.ok, true, saved.error);
+  const r = row('Sample District', saved.rows);
+  assert.deepEqual([r.owner, r.ownerOk, r.ownerEmail, r.bookingLink, r.ownerNote], ['Sam Owner', true, 'owner@unitegps.com', 'https://example.org/book', '']);
+  assert.deepEqual([row('Second District', saved.rows).owner, row('Second District', saved.rows).ownerOk], ['', false]);
+  assert.equal(customers(ss)['Sample District'].Owner, 'Sam Owner');
+  assert.equal(Object.keys(customers(ss)).length, 1, 'only the customer whose owner changed is written');
+
+  // The same customer in another survey, typed with different capitals and extra spaces, has the same owner.
+  const yellow = admin('recipients', { id: 'yellow-signup' }).rows;
+  const more = admin('saveRecipients', { id: 'yellow-signup', rows: [...yellow, { organization: '  sample   DISTRICT ', name: 'Other', email: 'other@example.org' }] });
+  assert.equal(more.rows.at(-1).owner, 'Sam Owner');
+  assert.equal(Object.keys(customers(ss)).length, 1, 'saving a list that sends no owner change writes nothing');
+
+  // The page data lists the team and each customer's owner for the dropdown.
+  const page = admin('page', { id: 'check-in', parts: ['recipients'] });
+  assert.deepEqual(page.owners.map((o) => [o.name, o.ok, o.note]), [['Sam Owner', true, ''], ['Pat Second', true, '']]);
+  assert.deepEqual(page.customerOwners, { 'sample district': 'Sam Owner' });
+
+  // "No owner" clears it; saving again without a change leaves the tab alone.
+  const again = admin('recipients', { id: 'check-in' }).rows;
+  again[0].owner = '';
+  assert.equal(row('Sample District', save(again).rows).owner, '');
+  assert.equal(customers(ss)['Sample District'].Owner, '');
+  const before = JSON.stringify(ss.getSheetByName('Customers').table());
+  save(admin('recipients', { id: 'check-in' }).rows);
+  assert.equal(JSON.stringify(ss.getSheetByName('Customers').table()), before);
+});
+
+test('owners: a name that isn\'t in Owners, two owners for one customer, and an owner with no organization are refused', () => {
+  const { ss, rows, save, tab } = ownerSetup();
+  const list = JSON.stringify(tab('Recipients').table());
+  rows[0].owner = 'Nobody Here';
+  assert.match(save(rows).error, /"Nobody Here" isn't in the Owners tab/);
+  rows[0].owner = 'Sam Owner';
+  const twice = [...rows, { organization: 'sample district', name: 'Second contact', email: 'two@example.org', owner: 'Pat Second' }];
+  assert.match(save(twice).error, /"sample district" is on the list with two different owners/);
+  assert.match(save([...rows, { organization: '', name: 'Loose', email: 'loose@example.org', owner: 'Sam Owner' }]).error, /Add an organization name for Loose/);
+  assert.equal(JSON.stringify(tab('Recipients').table()), list, 'a refused save changes nothing');
+  assert.equal(ss.getSheetByName('Customers').table().length, 1);
+  // Two rows for one customer with the same owner are fine, and the tab's own spelling of the name is saved.
+  twice.at(-1).owner = ' sam  owner ';
+  assert.equal(save(twice).ok, true);
+  assert.equal(customers(ss)['Sample District'].Owner, 'Sam Owner');
+});
+
+test('owners: an email outside ADMIN_DOMAIN and a booking link that isn\'t https are ignored', () => {
+  const t = ownerSetup();
+  const { ss, rows, save, row, gs } = t;
+  addOwners(ss, ['Out Sider', 'outsider@example.org', 'https://example.org/out'], ['No Link', 'nolink@unitegps.com', 'http://example.org/plain'], ['No Mail', '', 'https://example.org/x']);
+  rows[0].owner = 'Out Sider'; rows[1].owner = 'No Link'; rows[2].owner = 'No Mail';
+  const saved = save(rows).rows;
+  const a = row('Sample District', saved), b = row('Second District', saved), c = row('Third District', saved);
+  assert.deepEqual([a.owner, a.ownerOk, a.ownerEmail, a.bookingLink], ['Out Sider', false, '', '']);
+  assert.match(a.ownerNote, /must end in @unitegps\.com/);
+  assert.deepEqual([b.owner, b.ownerOk, b.ownerEmail, b.bookingLink, b.ownerNote], ['No Link', true, 'nolink@unitegps.com', '', 'No booking link']);
+  assert.equal(c.ownerOk, false);
+  // A name typed straight into the Customers tab that isn't in Owners shows why it can't be used.
+  ss.getSheetByName('Customers').appendRow(['Fourth District', 'Typed By Hand']);
+  const d = row('Fourth District');
+  assert.deepEqual([d.owner, d.ownerOk, d.ownerNote], ['Typed By Hand', false, 'Not in the Owners tab']);
+  // None of them can fill in the invite, so all four are skipped, each with the reason.
+  const plan = plain(gs.ctx.sendPlan_(gs.ctx.requireSurvey_('check-in'), 'invite'));
+  assert.deepEqual(plan.go, []);
+  assert.deepEqual(Object.fromEntries(plan.skip.map((r) => [r.organization, r.why])), {
+    'Sample District': 'No owner yet', 'Second District': 'No booking link for No Link', 'Third District': 'No owner yet', 'Fourth District': 'No owner yet' });
+  // The reminder only uses {owner}, so a missing booking link doesn't matter there (the row just isn't invited yet).
+  assert.equal(plain(gs.ctx.sendPlan_(gs.ctx.requireSurvey_('check-in'), 'reminder')).skip.find((r) => r.organization === 'Second District').why, 'Not invited yet');
+});
+
+test('owners: {owner} and {booking_link} are filled per row in one send, and replies go to each row\'s owner', () => {
+  const t = ownerSetup();
+  const { ss, gs, g, sender, rows, save } = t;
+  addOwners(ss, ['No Link', 'nolink@unitegps.com', '']);
+  rows[0].owner = 'Sam Owner'; rows[1].owner = 'Pat Second'; rows[3].owner = 'No Link';
+  const saved = save(rows).rows;
+  const tokens = saved.slice(0, 2).map((r) => r.token);
+  const body = { id: 'check-in', kind: 'invite', ...sender, replyOwners: true };
+  // The test email uses the sample row's owner: sign-off, booking link and reply-to.
+  assert.equal(g('sendTest', body).ok, true);
+  const testMail = gs.gmail.at(-1);
+  assert.equal(testMail.to, 'zach@unitegps.com');
+  assert.equal(testMail.replyTo, 'owner@unitegps.com');
+  assert.ok(testMail.body.includes('Book a call: https://example.org/book') && testMail.body.endsWith('Thanks,\nSam Owner'));
+  // Third District has no owner and Fourth's owner has no booking link, so only two go out.
+  assert.equal(g('send', { ...body, tokens: saved.map((r) => r.token), confirm: 4 }).error, 'changed');
+  const r = g('send', { ...body, tokens, confirm: 2 });
+  assert.equal(r.ok, true, r.message || r.error);
+  assert.equal(r.sent, 2);
+  const [one, two] = gs.gmail.slice(-2);
+  assert.deepEqual([one.to, one.replyTo, two.to, two.replyTo], ['person1@example.org', 'owner@unitegps.com', 'person2@example.org', 'second@unitegps.com']);
+  assert.ok(one.body.includes('https://example.org/book') && one.body.endsWith('Thanks,\nSam Owner'));
+  assert.ok(two.body.includes('https://example.org/pat') && two.body.endsWith('Thanks,\nPat Second'));
+  assert.match(one.from, /^Zach Smith <zach@unitegps.com>$/, 'the From address and name stay as they are');
+  const plan = plain(gs.ctx.sendPlan_(gs.ctx.requireSurvey_('check-in'), 'invite'));
+  assert.deepEqual(Object.fromEntries(plan.skip.map((x) => [x.organization, x.why])), {
+    'Sample District': 'Already invited', 'Second District': 'Already invited', 'Third District': 'No owner yet', 'Fourth District': 'No booking link for No Link' });
+});
+
+test('owners: replies fall back to the reply-to address for rows with no owner, and FYIs follow the same rule', () => {
+  const t = ownerSetup({ emails: { ...checkIn().emails, invite: { subject: 'Hello {organization}', body: 'Hi {name}, {link}' }, fyi: { subject: 'FYI {organization}', body: 'Hi {cc_name}, from {owner}' } } });
+  const { gs, g, sender, rows, save } = t;
+  rows[0].owner = 'Sam Owner'; rows[0].cc = 'Casey <casey@example.org>';
+  rows[1].cc = 'Robin <robin@example.org>';
+  const saved = save(rows).rows;
+  const body = { id: 'check-in', kind: 'invite', ...sender, replyTo: 'success@unitegps.com', replyOwners: true };
+  assert.equal(g('sendTest', body).ok, true);
+  // Second District has CCs but no owner, and the FYI uses {owner}: it is skipped. Third and Fourth have no CCs.
+  const plan = plain(gs.ctx.sendPlan_(gs.ctx.requireSurvey_('check-in'), 'invite'));
+  assert.deepEqual(plan.skip.map((x) => [x.organization, x.why]), [['Second District', 'No owner yet']]);
+  const tokens = saved.filter((x) => x.organization !== 'Second District').map((x) => x.token);
+  const r = g('send', { ...body, tokens, confirm: 3 });
+  assert.equal(r.ok, true, r.message || r.error);
+  const sent = Object.fromEntries(gs.gmail.slice(-4).map((m) => [m.to, m]));
+  assert.equal(sent['person1@example.org'].replyTo, 'owner@unitegps.com');
+  assert.equal(sent['casey@example.org'].replyTo, 'owner@unitegps.com');
+  assert.equal(sent['casey@example.org'].body, 'Hi Casey, from Sam Owner');
+  assert.equal(sent['person3@example.org'].replyTo, 'success@unitegps.com');
+  assert.equal(sent['person4@example.org'].replyTo, 'success@unitegps.com');
+});
+
+test('owners: changing the Owners tab after a test needs a new test', () => {
+  const { ss, g, sender, rows, save } = ownerSetup();
+  rows[0].owner = 'Sam Owner';
+  const tokens = [save(rows).rows[0].token];
+  // Even with replies not going to owners, this email uses {owner}, so the tab is part of the fingerprint.
+  for (const replyOwners of [true, false]) {
+    const body = { id: 'check-in', kind: 'invite', ...sender, ...(replyOwners ? { replyOwners } : {}) };
+    assert.equal(g('sendTest', body).ok, true);
+    ss.getSheetByName('Owners').set(2, 3, 'https://example.org/book-' + replyOwners);
+    assert.equal(g('send', { ...body, tokens, confirm: 1 }).error, 'test');
+    assert.equal(g('sendTest', body).ok, true);
+    // Turning the replies setting on or off after the test also needs a new one.
+    assert.equal(g('send', { ...body, replyOwners: !replyOwners, tokens, confirm: 1 }).error, 'test');
+  }
+  const ok = g('send', { id: 'check-in', kind: 'invite', ...sender, tokens, confirm: 1 });
+  assert.equal(ok.sent, 1);
+});
+
+test('owners: a plain send with no owner features behaves as before', () => {
+  const { ss, gs, g, sender, tokensFor, admin } = sendSetup();
+  addOwners(ss, SAM);
+  const rows = admin('recipients', { id: 'yellow-signup' }).rows;
+  rows.find((r) => r.organization === 'Fort Cherry').owner = 'Sam Owner';
+  assert.equal(admin('saveRecipients', { id: 'yellow-signup', rows }).ok, true);
+  const both = tokensFor(['Fort Cherry', 'Weld']);
+  g('sendTest', { id: 'yellow-signup', kind: 'invite', ...sender });
+  // The email doesn't use the owner and replies aren't going to owners: an Owners change needs no new test.
+  addOwners(ss, PAT);
+  ss.getSheetByName('Owners').set(2, 3, 'https://example.org/changed');
+  const r = g('send', { id: 'yellow-signup', kind: 'invite', ...sender, tokens: both, confirm: 2 });
+  assert.equal(r.sent, 2);
+  assert.ok(gs.gmail.slice(-2).every((m) => m.replyTo === 'zach@unitegps.com'), 'replies go where they always did, owner or not');
+  // The fingerprint is exactly what it was before owners existed.
+  const sig = gs.ctx.sendSig_({ subject: 's', body: 'b {link}' }, { from: 'f', name: 'n', replyTo: 'r', replyOwners: false }, null);
+  const old = Buffer.from(createHash('sha256').update(JSON.stringify(['s', 'b {link}', 'f', 'n', 'r'])).digest()).toString('base64');
+  assert.equal(sig, old);
+});
+
+test('owners: the page gets the owner\'s name and booking link only when the survey uses them, never the email', () => {
+  const base = checkIn();
+  const t = ownerSetup({ done: { ...base.done, text: { default: 'Thanks. {owner} will follow up.', variants: [] }, link: { enabled: true, label: 'Book a call', url: '{booking_link}' } } });
+  const { ss, gs, rows, save, admin } = t;
+  rows[0].owner = 'Sam Owner';
+  const saved = save(rows).rows;
+  const b = gs.get({ api: 'load', d: saved[0].token });
+  assert.deepEqual(b.recipient, { name: 'Person 1', email: 'person1@example.org', organization: 'Sample District', owner: 'Sam Owner', bookingLink: 'https://example.org/book' });
+  assert.equal(JSON.stringify(b).includes('owner@unitegps.com'), false, 'the owner\'s email never reaches the page');
+  assert.equal(b.survey.emails, undefined);
+  // A customer with no owner gets nothing extra.
+  assert.deepEqual(gs.get({ api: 'load', d: saved[1].token }).recipient, { name: 'Person 2', email: 'person2@example.org', organization: 'Second District' });
+  // A survey that doesn't use them gets nothing extra either, even when the customer has an owner.
+  const yellow = admin('recipients', { id: 'yellow-signup' }).rows;
+  yellow[0].owner = 'Sam Owner';
+  assert.equal(admin('saveRecipients', { id: 'yellow-signup', rows: yellow }).ok, true);
+  assert.deepEqual(gs.get({ api: 'load', d: TOKEN }).recipient, { name: 'Zach', email: 'zach@unitegps.com', organization: 'Billings Public Schools' });
+  // A broken Owners tab never breaks the page load.
+  ss.getSheetByName('Owners').getLastColumn = () => { throw new Error('tab trouble'); };
+  const broken = gs.get({ api: 'load', d: saved[0].token });
+  assert.equal(broken.view, 'form');
+  assert.deepEqual(broken.recipient, { name: 'Person 1', email: 'person1@example.org', organization: 'Sample District' });
+  // The finish-screen button's address fills in from the owner, and is empty (so hidden) without one.
+  const c = gs.ctx;
+  assert.equal(c.fillUrl('{booking_link}', b.survey, {}, c.templateVars(b.survey, b.recipient)), 'https://example.org/book');
+  assert.equal(c.fillUrl('{booking_link}', b.survey, {}, c.templateVars(b.survey, { organization: 'x' })), '');
+  assert.equal(c.fillUrl('https://example.org/fixed', b.survey, {}, {}), 'https://example.org/fixed');
+  assert.equal(c.fillUrl('{why}', b.survey, { why: 'javascript:alert(1)' }, {}), '', 'only web and mail addresses come out of a placeholder');
+});
+
+test('owners: renaming a customer in a saved row copies its owner and hold to the new name', () => {
+  const { ss, rows, save, row } = ownerSetup();
+  rows[0].owner = 'Sam Owner';
+  let saved = save(rows).rows;
+  ss.getSheetByName('Customers').set(2, 3, 'Yes');
+  ss.getSheetByName('Customers').set(2, 4, 'Contract talks');
+  // The page sends a renamed row without an owner change.
+  saved = save(saved.map((r) => { const { owner, ...rest } = r; return r.organization === 'Sample District' ? { ...rest, organization: 'Sample Unified District' } : rest; })).rows;
+  assert.equal(row('Sample Unified District', saved).owner, 'Sam Owner');
+  const c = customers(ss);
+  assert.deepEqual([c['Sample Unified District'].Owner, c['Sample Unified District']['On hold'], c['Sample Unified District']['Hold reason']], ['Sam Owner', 'Yes', 'Contract talks']);
+  assert.equal(c['Sample District'].Owner, 'Sam Owner', 'the old name keeps its entry for other surveys');
+  // Renaming onto a customer that already has an owner keeps that owner, but still carries the hold over.
+  ss.getSheetByName('Customers').appendRow(['Second District', 'Pat Second']);
+  saved = save(saved.map((r) => { const { owner, ...rest } = r; return r.organization === 'Sample Unified District' ? { ...rest, organization: 'second district' } : rest; })).rows;
+  const d = customers(ss)['Second District'];
+  assert.deepEqual([d.Owner, d['On hold'], d['Hold reason']], ['Pat Second', 'Yes', 'Contract talks']);
+});
+
+test('owners: with no Owners or Customers tab, everything works as if nobody had an owner', () => {
+  const ss = legacySheet();
+  const gs = load(ss);
+  gs.ctx.setupSurveyTool();
+  ss.sheets = ss.sheets.filter((s) => s.name !== 'Owners' && s.name !== 'Customers');
+  const key = gs.props.ADMIN_KEY;
+  const admin = (op, extra = {}) => gs.post({ action: 'admin', key, op, ...extra });
+  const t = { ss, gs, admin };
+  const { rows } = checkInSetup(t);
+  assert.deepEqual([rows[0].owner, rows[0].ownerOk, rows[0].bookingLink], ['', false, '']);
+  const page = admin('page', { id: 'check-in', parts: ['recipients'] });
+  assert.deepEqual([page.owners, page.customerOwners], [[], {}]);
+  assert.equal(admin('saveRecipients', { id: 'check-in', rows: page.rows }).ok, true);
+  assert.equal(ss.getSheetByName('Customers'), null, 'nothing to save, so no tab is made');
+  assert.match(admin('saveRecipients', { id: 'check-in', rows: [{ ...page.rows[0], owner: 'Sam Owner' }] }).error, /isn't in the Owners tab/);
+  assert.equal(gs.get({ api: 'load', d: rows[0].token }).view, 'form');
+  assert.deepEqual(gs.post({ action: 'submit', token: rows[0].token, data: { score: '2' } }), { ok: true });
+  assert.equal(gs.get({ api: 'load', d: TOKEN }).view, 'form');
+});
+
+/* ---------- Low-score alert ---------- */
+
+const alerts = (gs) => gs.mail.filter((m) => /^Low score:/.test(m.subject));
+
+test('low-score alert: goes to the owner, with every answer and no reply-to', () => {
+  const { gs, rows, save } = ownerSetup();
+  rows[0].owner = 'Sam Owner';
+  const token = save(rows).rows[0].token;
+  assert.deepEqual(gs.post({ action: 'submit', token, data: { score: '2', why: 'Slow support' } }), { ok: true });
+  assert.equal(alerts(gs).length, 1);
+  const a = alerts(gs)[0];
+  assert.equal(a.to, 'owner@unitegps.com');
+  assert.equal(a.subject, 'Low score: Sample District, 2 out of 5');
+  assert.equal(a.replyTo, undefined);
+  assert.match(a.body, /Who answered: Person 1 <person1@example\.org>/);
+  assert.match(a.body, /Owner: Sam Owner/);
+  assert.match(a.body, /Score: 2 out of 5\nWhy: Slow support/);
+  assert.ok(a.body.includes('https://docs.google.com/spreadsheets/d/SHEET123'));
+  assert.equal(/On hold/.test(a.body), false);
+  // The "To your team" email on every answer stays as it is.
+  const team = gs.mail.filter((m) => m.to === 'team@unitegps.com');
+  assert.equal(team.length, 1);
+  assert.equal(team[0].subject, 'Check-in: Sample District (2 out of 5)');
+});
+
+test('low-score alert: none at 4 or 5, none for the same score again, sent again for a different low score', () => {
+  const { gs, rows, save } = ownerSetup();
+  rows[0].owner = 'Sam Owner';
+  const token = save(rows).rows[0].token;
+  const answer = (score) => assert.deepEqual(gs.post({ action: 'submit', token, data: { score } }), { ok: true });
+  answer('4'); answer('5');
+  assert.equal(alerts(gs).length, 0);
+  answer('3');
+  assert.equal(alerts(gs).length, 1);
+  answer('3');
+  assert.equal(alerts(gs).length, 1, 'the same score again sends no second alert');
+  answer('1');
+  assert.equal(alerts(gs).length, 2);
+  assert.equal(alerts(gs)[1].subject, 'Low score: Sample District, 1 out of 5');
+  answer('5'); answer('1');
+  assert.equal(alerts(gs).length, 3, 'low again after a good score is news');
+  assert.equal(gs.mail.filter((m) => m.to === 'team@unitegps.com').length, 7, 'the team email goes out on every answer');
+});
+
+test('low-score alert: one per submission even with two low ratings, and a hidden rating never alerts', () => {
+  const base = checkIn();
+  base.sections[0].fields[2].showIf = { match: 'all', conds: [{ field: 'score', op: 'isNot', value: '5' }] };
+  const { gs, rows, save } = ownerSetup({ sections: base.sections });
+  rows[0].owner = 'Sam Owner';
+  const token = save(rows).rows[0].token;
+  gs.post({ action: 'submit', token, data: { score: '2', support: '1' } });
+  assert.equal(alerts(gs).length, 1);
+  assert.equal(alerts(gs)[0].subject, 'Low score: Sample District, 2 out of 5');
+  assert.match(alerts(gs)[0].body, /Support: 1 out of 5/);
+  // A 5 hides the support question, so its old 1 can't count.
+  gs.post({ action: 'submit', token, data: { score: '5', support: '1' } });
+  assert.equal(alerts(gs).length, 1);
+});
+
+test('low-score alert: falls back to the survey\'s address, then the team address; can be turned off', () => {
+  const base = checkIn();
+  const { ss, gs, admin, rows, save, survey } = ownerSetup({ emails: { ...base.emails, lowScore: { enabled: true, to: 'fallback@unitegps.com' } } });
+  addOwners(ss, ['Out Sider', 'outsider@example.org', '']);
+  rows[1].owner = 'Out Sider';
+  const saved = save(rows).rows;
+  ss.getSheetByName('Customers').appendRow(['Third District', '', 'yes', 'Renewal call first']);
+  const low = (i) => assert.deepEqual(gs.post({ action: 'submit', token: saved[i].token, data: { score: '1' } }), { ok: true });
+  low(0);
+  assert.equal(alerts(gs).at(-1).to, 'fallback@unitegps.com');
+  assert.match(alerts(gs).at(-1).body, /Owner: No owner yet/);
+  low(1); // an owner who can't be used counts as no owner
+  assert.equal(alerts(gs).at(-1).to, 'fallback@unitegps.com');
+  low(2); // on hold: the reason is in the alert
+  assert.match(alerts(gs).at(-1).body, /On hold: Renewal call first/);
+  // No fallback set: the "To your team" address.
+  survey.emails.lowScore = { enabled: true, to: '' };
+  admin('save', { survey });
+  low(3);
+  assert.equal(alerts(gs).at(-1).to, 'team@unitegps.com');
+  // The setting missing altogether means on.
+  delete survey.emails.lowScore;
+  admin('save', { survey });
+  gs.post({ action: 'submit', token: saved[3].token, data: { score: '2' } });
+  assert.equal(alerts(gs).length, 5);
+  // Turned off: nothing.
+  survey.emails.lowScore = { enabled: false, to: 'fallback@unitegps.com' };
+  admin('save', { survey });
+  gs.post({ action: 'submit', token: saved[3].token, data: { score: '3' } });
+  assert.equal(alerts(gs).length, 5);
+});
+
+test('low-score alert: a failed alert still saves the answer and sends the other emails', () => {
+  const { gs, rows, save, tab } = ownerSetup();
+  rows[0].owner = 'Sam Owner';
+  const token = save(rows).rows[0].token;
+  const real = gs.ctx.MailApp.sendEmail;
+  gs.ctx.MailApp.sendEmail = (o) => { if (/^Low score:/.test(o.subject)) throw new Error('Mail refused'); real(o); };
+  assert.deepEqual(gs.post({ action: 'submit', token, data: { score: '1', why: 'Not working' } }), { ok: true });
+  const table = tab('Responses').table();
+  assert.equal(table[1][table[0].indexOf('Score')], 1);
+  assert.equal(alerts(gs).length, 0);
+  assert.equal(gs.mail.filter((m) => m.to === 'team@unitegps.com').length, 1);
+  assert.equal(gs.get({ api: 'load', d: token }).existing.score, '1');
 });

@@ -1,10 +1,13 @@
-import type { RecipientRow, SurveySummary } from '../api';
+import type { OwnerOption, RecipientRow, SurveySummary } from '../api';
 import type { Survey } from '../survey/types';
 
 /** What one admin screen loads in a single call. */
 export interface PageData {
   survey?: Survey;
   rows?: RecipientRow[];
+  /** The Owners tab, and the owner each customer already has (keyed by customerKey), for the Owner dropdown. */
+  owners?: OwnerOption[];
+  customerOwners?: Record<string, string>;
   table?: { headers: string[]; rows: string[][] };
   surveys?: SurveySummary[];
   sheetUrl?: string;

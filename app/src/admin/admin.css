@@ -265,3 +265,13 @@ table.grid td input.bad { border-color: var(--error); }
 .score-line { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; font-size: 14px; color: var(--text-muted); margin: 0 0 4px; font-variant-numeric: tabular-nums; }
 .score-line strong { color: var(--text); font-weight: 600; }
 .score-line .count-filters { margin: 0; }
+
+/* Recipients: the Owner dropdown in each row, the owner filter and the paste panel's owner picker */
+table.grid td select { width: 100%; min-width: 130px; font: inherit; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 6px 4px; }
+table.grid td select:hover:not(:disabled) { border-color: var(--border); }
+table.grid td select:focus { border-color: var(--accent); background: var(--bg); outline: none; }
+table.grid td select:disabled { color: var(--text-muted); }
+.cell-owner .owner-note { display: block; padding: 0 6px 4px; font-size: 12px; line-height: 16px; white-space: nowrap; }
+select.filter.owner-filter { width: auto; max-width: 200px; }
+.paste-owner { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-muted); margin-right: auto; }
+.paste-owner select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--input-border); border-radius: var(--radius-md); padding: 6px 8px; }

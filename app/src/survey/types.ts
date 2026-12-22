@@ -79,10 +79,15 @@ export interface EmailSettings {
     to: string;
     subject: string;
   };
-  /** Sent from Recipients > Send invites. {link}, {name}, {organization}, {deadline}, {title} and {sender} are filled in. */
+  /** Sent from Recipients > Send invites. {link}, {name}, {organization}, {deadline}, {title}, {sender}, {owner} and {booking_link} are filled in. */
   invite?: OutreachEmail;
   /** Sent from Recipients > Send reminders, to people who were invited and haven't answered. */
   reminder?: OutreachEmail;
+  /**
+   * Emails the customer's owner when a submitted rating is low. Missing means on. `to` is who gets it when the
+   * customer has no usable owner; after that it falls back to the "To your team" address.
+   */
+  lowScore?: { enabled: boolean; to: string };
   /** Goes to each CC on a recipient row when their invite is sent. No link. {cc_name}, {name}, {organization}, {deadline}, {title}, {sender}. */
   fyi?: OutreachEmail;
 }
@@ -130,7 +135,11 @@ export interface Survey {
   };
 }
 
-export interface Recipient { name: string; email: string; organization: string }
+export interface Recipient {
+  name: string; email: string; organization: string;
+  /** The customer's owner, for {owner} and {booking_link}. Sent to the page only when the survey uses one of them; never their email. */
+  owner?: string; bookingLink?: string;
+}
 
 /** What the script sends for one link (?api=load&d=<token>). */
 export interface Boot {

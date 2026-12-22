@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { RecipientRow, SurveySummary } from '../api';
+import type { OwnerOption, RecipientRow, SurveySummary } from '../api';
 import type { Survey } from '../survey/types';
 import type { AdminCtx } from './AdminApp';
 import { StatusPill } from './AdminApp';
 import { pageCache, type PageData } from './pageCache';
 import { SendDialog, sendPlan, type SendKind } from './SendDialog';
-import { parseCc } from '../survey/core.js';
+import { customerKey, parseCc } from '../survey/core.js';
 import { Peek, PerPage, ResponseCard, summarizer, usePerPage, type Summary } from './responseView';
 import { CopyButton, copyText, CountFilters, Pagination, PlusIcon, RowMenu, ShowingLine, toast, useConfirm, Chip, type Tone } from '../components/ui';
 
 
-type Row = Pick<RecipientRow, 'token' | 'organization' | 'name' | 'email'> & Partial<RecipientRow> & { key: string; cc: string };
+/**
+ * `owner` is undefined on a new row until someone picks one (the customer's saved owner shows meanwhile).
+ * `owner0` is the owner the row loaded with, and `ownerSet` marks a pick that differs from it: only those rows
+ * send an owner when the list is saved, so the Customers tab changes only where someone changed it here.
+ */
+type Row = Pick<RecipientRow, 'token' | 'organization' | 'name' | 'email'> & Partial<RecipientRow> & { key: string; cc: string; owner0?: string; ownerSet?: boolean };
+const NO_OWNER = '__none__';
 let n = 0;
 const blank = (): Row => ({ key: 'new' + n++, token: '', organization: '', name: '', email: '', cc: '' });
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -66,7 +72,7 @@ function parsePaste(text: string): Row[] {
       // Anything after the email that holds addresses is the CC column.
       const cc = c.filter((x, i) => i > ei && ei >= 0 && x.includes('@')).join('; ');
       const rest = c.filter((x, i) => i !== ei && !(i > ei && ei >= 0 && x.includes('@')));
-      return { ...blank(), organization: rest[0] || '', name: rest[1] || '', email, cc };
+      return { ...blank(), organization: rest[0] || '', name: rest[1] || '', email, cc } as Row;
     });
 }
 
@@ -86,6 +92,10 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   const [answers, setAnswers] = useState<Map<string, Summary>>(new Map());
   const [per, setPer] = usePerPage('recipients', 25);
   const [fullRows, setFullRows] = useState<RecipientRow[]>([]);
+  const [owners, setOwners] = useState<OwnerOption[]>([]);
+  const [customerOwners, setCustomerOwners] = useState<Record<string, string>>({});
+  const [ownerFilter, setOwnerFilter] = useState('');
+  const [pasteOwner, setPasteOwner] = useState('');
   const confirmDel = useConfirm();
   const dirtyRef = useRef(false);
 
@@ -93,13 +103,14 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
     setFullRows(r);
     pageCache.patch('rec:' + id, { rows: r });
     // Rows without a link yet have no token, so they need their own key.
-    const rs = r.map((x, i) => ({ ...x, cc: x.cc || '', key: x.token || 'row' + i + '-' + n++ }));
+    const rs: Row[] = r.map((x, i) => ({ ...x, cc: x.cc || '', owner: x.owner || '', owner0: x.owner || '', key: x.token || 'row' + i + '-' + n++ }));
     setRows(rs); setSavedJson(JSON.stringify(rs.map(strip)));
   };
   useEffect(() => {
     const k = 'rec:' + id;
     const apply = (d: PageData) => {
       load(d.rows || []); setSurvey(d.survey || null);
+      setOwners(d.owners || []); setCustomerOwners(d.customerOwners || {});
       if (d.table) {
         const sum = summarizer(d.survey || null, d.table);
         setAnswers(new Map(d.table.rows.map((r) => { const x = sum(r); return [x.token, x] as [string, Summary]; }).filter(([t]) => t)));
@@ -114,7 +125,7 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
       .catch((e) => { if (!cached) setMessage({ kind: 'error', text: e.message }); });
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const strip = (r: Row) => ({ token: r.token, organization: r.organization, name: r.name, email: r.email, cc: r.cc.trim() });
+  const strip = (r: Row) => ({ token: r.token, organization: r.organization, name: r.name, email: r.email, cc: r.cc.trim(), ...(r.ownerSet ? { owner: r.owner || '' } : {}) });
   const dirty = useMemo(() => rows !== null && JSON.stringify(rows.map(strip).filter((r) => r.token || r.organization || r.name || r.email)) !== savedJson, [rows, savedJson]);
   const orgLabel = survey?.orgLabel || 'Organization';
   dirtyRef.current = dirty;
@@ -128,6 +139,16 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
   if (!rows) return <main className="admin-main">{message ? <div className="notice error">{message.text}</div> : <div className="skel card" />}</main>;
 
   const upd = (key: string, patch: Partial<Row>) => setRows(rows.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  /** The owner a row shows: its own pick, or for a new row the owner its customer already has. */
+  const ownerOf = (r: Row) => r.owner ?? customerOwners[customerKey(r.organization)] ?? '';
+  const ownerNote = (name: string) => (!name ? '' : owners.find((o) => customerKey(o.name) === customerKey(name))?.note ?? 'Not in the Owners tab');
+  /** An owner belongs to the customer, so picking one changes every row of that customer on the list. */
+  const withOwner = (list: Row[], keys: Set<string>, owner: string) => list.map((x) => {
+    const k = customerKey(x.organization);
+    return k && keys.has(k) ? { ...x, owner, ownerSet: owner !== (x.owner0 ?? customerOwners[k] ?? '') } : x;
+  });
+  const setOwner = (r: Row, owner: string) => setRows(withOwner(rows, new Set([customerKey(r.organization)]), owner));
+  const ownerNames = [...new Set([...owners.map((o) => o.name), ...rows.map(ownerOf).filter(Boolean)])];
   const save = async () => {
     const bad = rows.filter((r) => r.email && !EMAIL_RE.test(r.email));
     if (bad.length) { setMessage({ kind: 'error', text: `Check the email for ${bad[0].organization || bad[0].name || 'a row'}.` }); return; }
@@ -137,6 +158,10 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
     try {
       const r = await ctx.call<{ rows: RecipientRow[]; surveys: SurveySummary[] }>('saveRecipients', { id, rows: rows.map(strip) });
       load(r.rows);
+      // The dropdown for a new row shows the owner its customer has; keep that in step with what was just saved.
+      const co = { ...customerOwners };
+      r.rows.forEach((x) => { const k = customerKey(x.organization); if (k) { if (x.owner) co[k] = x.owner; else delete co[k]; } });
+      setCustomerOwners(co); pageCache.patch('rec:' + id, { customerOwners: co });
       setInfo(r.surveys.find((s) => s.id === id) || null); ctx.setList(r.surveys);
       setMessage(null);
       toast(`Saved. ${r.rows.length} ${r.rows.length === 1 ? 'person has a link' : 'people have links'}.`);
@@ -150,11 +175,12 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
     if (r.status === 'Submitted' && !(await confirmDel.ask(`Remove ${r.organization || r.name}?`, 'They already answered. Their link stops working when you save; their answers stay in the Sheet.', 'Remove'))) return;
     setRows(rows.filter((x) => x.key !== r.key));
   };
-  const pendingFyi = sendPlan(fullRows, 'fyi').go.length;
+  const pendingFyi = survey ? sendPlan(fullRows, 'fyi', undefined, survey).go.length : 0;
   const allLinks = () => [[orgLabel, 'Name', 'Email', 'Link'].join('\t'), ...rows.filter((r) => r.link).map((r) => [r.organization, r.name, r.email, r.link].join('\t'))].join('\n');
   const q = filter.trim().toLowerCase();
   // The stage filter and the search box work together; paging and Copy list follow both.
-  const staged = stage ? rows.filter(STAGE_FILTER[stage].test) : rows;
+  const byStage = stage ? rows.filter(STAGE_FILTER[stage].test) : rows;
+  const staged = !ownerFilter ? byStage : byStage.filter((r) => (ownerFilter === NO_OWNER ? !ownerOf(r) : customerKey(ownerOf(r)) === customerKey(ownerFilter)));
   const shown = q ? staged.filter((r) => [r.organization, r.name, r.email, r.cc].some((x) => x.toLowerCase().includes(q))) : staged;
   const submitted = rows.filter((r) => r.status === 'Submitted').length;
   const counts = (Object.keys(STAGE_FILTER) as StageFilter[]).map((k) => ({
@@ -162,9 +188,9 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
     hint: k === 'unopened' ? 'Got an invite, and their link hasn\'t been opened yet' : undefined,
   }));
   /** The people showing now (filter and search, every page) as rows to paste into a spreadsheet. No links. */
-  const listText = () => [[orgLabel, 'Name', 'Email', 'Stage', 'Last opened'].join('\t'),
+  const listText = () => [[orgLabel, 'Name', 'Email', 'Stage', 'Last opened', 'Owner'].join('\t'),
     ...shown.filter((r) => r.organization || r.name || r.email)
-      .map((r) => [r.organization, r.name, r.email, STAGE[stageOf(r)].label, r.lastOpened || ''].map((x) => x.replace(/[\t\r\n]+/g, ' ')).join('\t'))].join('\n');
+      .map((r) => [r.organization, r.name, r.email, STAGE[stageOf(r)].label, r.lastOpened || '', ownerOf(r)].map((x) => x.replace(/[\t\r\n]+/g, ' ')).join('\t'))].join('\n');
   const copyList = async () => {
     const count = shown.filter((r) => r.organization || r.name || r.email).length;
     if (await copyText(listText())) toast(`Copied ${count} ${count === 1 ? 'person' : 'people'}. Paste into a spreadsheet.`);
@@ -184,7 +210,7 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
         </div>
         <span className="spacer" />
         <button className="btn outline" type="button" onClick={() => setSending('invite')} disabled={dirty || !rows.some((r) => r.link)}
-          title={dirty ? 'Save your changes first' : `${sendPlan(fullRows, 'invite').go.length} not invited yet`}>Send invites</button>
+          title={dirty ? 'Save your changes first' : `${survey ? sendPlan(fullRows, 'invite', undefined, survey).go.length : 0} not invited yet`}>Send invites</button>
         <button className="btn outline" type="button" onClick={() => setSending('reminder')} disabled={dirty || !rows.some((r) => r.invited)}
           title={dirty ? 'Save your changes first' : 'Only people who were invited and haven\'t answered'}>Send reminders</button>
         {pendingFyi > 0 && <button className="btn outline" type="button" onClick={() => setSending('fyi')} disabled={dirty}
@@ -200,11 +226,20 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
         <p className="hint">Copy rows with {orgLabel}, Name and Email columns from a spreadsheet and paste them here. A fourth CC column is optional (Name &lt;email&gt;; Name &lt;email&gt;). Everyone is added to the list below; nothing is saved until you click Save.</p>
         <textarea rows={5} value={paste} onChange={(e) => setPaste(e.target.value)} placeholder={`${orgLabel}\tName\tEmail\tCC`} />
         <div className="actions">
+          <label className="paste-owner">Owner for these rows
+            <select value={pasteOwner} onChange={(e) => setPasteOwner(e.target.value)} disabled={!owners.length}
+              title={owners.length ? undefined : 'Add your team to the Owners tab in the Sheet first.'}>
+              <option value="">Don't set an owner</option>
+              {owners.map((o) => <option key={o.name} value={o.name}>{o.name}</option>)}
+            </select>
+          </label>
           <button className="btn soft small" type="button" disabled={!paste.trim()} onClick={() => {
             const add = parsePaste(paste);
             const have = new Set(rows.map((r) => r.email.toLowerCase()).filter(Boolean));
             const fresh = add.filter((r) => !r.email || !have.has(r.email.toLowerCase()));
-            setRows([...rows.filter((r) => r.token || r.organization || r.name || r.email), ...fresh]);
+            const next = [...rows.filter((r) => r.token || r.organization || r.name || r.email), ...fresh];
+            // The picked owner goes to these customers (every row of each, so one customer never has two owners).
+            setRows(pasteOwner ? withOwner(next, new Set(fresh.map((r) => customerKey(r.organization)).filter(Boolean)), pasteOwner) : next);
             setPaste('');
             toast(`Added ${fresh.length} ${fresh.length === 1 ? 'row' : 'rows'}${add.length > fresh.length ? ` (skipped ${add.length - fresh.length} already on the list)` : ''}. Save to make their links.`, 'info');
           }}>Add these rows</button>
@@ -214,20 +249,37 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
       <CountFilters label="Filter by stage" items={counts} value={stage} onChange={(v) => { setStage(v); setPage(1); }} />
       <ShowingLine from={shown.length ? (cur - 1) * size + 1 : 0} to={(cur - 1) * size + slice.length} total={shown.length} noun={['person', 'people']}>
         <span className="spacer" />
+        {(owners.length > 0 || rows.some((r) => ownerOf(r))) && (
+          <select className="filter owner-filter" aria-label="Filter by owner" value={ownerFilter} onChange={(e) => { setOwnerFilter(e.target.value); setPage(1); }}>
+            <option value="">All owners</option>
+            {ownerNames.map((o) => <option key={o} value={o}>{o}</option>)}
+            <option value={NO_OWNER}>No owner</option>
+          </select>
+        )}
         {rows.length > 8 && <input className="filter" type="search" placeholder="Filter by name, email or organization" aria-label="Filter" value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }} />}
         <PerPage value={per} onChange={(v) => { setPer(v); setPage(1); }} />
         <RowMenu label="More actions for this list" items={[{ label: 'Copy list', onClick: copyList, disabled: !shown.length }]} />
       </ShowingLine>
 
+      {owners.length === 0 && <p className="hint">Add your team to the Owners tab in the Sheet first. Then you can pick an owner for each {orgLabel.toLowerCase()} here.</p>}
       <div className="table-wrap">
         <table className="grid">
-          <thead><tr><th>{orgLabel}</th><th>Name</th><th>Email</th><th title="Get a heads-up email with no link when the invite goes out">CC (FYI)</th><th>Status</th><th>Link</th><th><span className="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th>{orgLabel}</th><th>Name</th><th>Email</th><th title="The teammate responsible for this customer. It applies in every survey that lists the customer.">Owner</th><th title="Get a heads-up email with no link when the invite goes out">CC (FYI)</th><th>Status</th><th>Link</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>
             {slice.map((r) => (
               <tr key={r.key}>
                 <td><input value={r.organization} onChange={(e) => upd(r.key, { organization: e.target.value })} aria-label={orgLabel} /></td>
                 <td><input value={r.name} onChange={(e) => upd(r.key, { name: e.target.value })} aria-label="Name" /></td>
                 <td><input value={r.email} onChange={(e) => upd(r.key, { email: e.target.value })} aria-label="Email" className={r.email && !EMAIL_RE.test(r.email) ? 'bad' : ''} /></td>
+                <td className="cell-owner">
+                  <select value={ownerOf(r)} onChange={(e) => setOwner(r, e.target.value)} aria-label={`Owner for ${r.organization || r.name || 'this row'}`}
+                    disabled={!r.organization.trim()} title={r.organization.trim() ? undefined : `Add the ${orgLabel.toLowerCase()} name first. An owner belongs to a customer, not a person.`}>
+                    <option value="">No owner</option>
+                    {owners.map((o) => <option key={o.name} value={o.name}>{o.name}</option>)}
+                    {ownerOf(r) && !owners.some((o) => o.name === ownerOf(r)) && <option value={ownerOf(r)}>{ownerOf(r)}</option>}
+                  </select>
+                  {ownerNote(ownerOf(r)) && <span className="hint cell-hint owner-note">{ownerNote(ownerOf(r))}</span>}
+                </td>
                 <td><input value={r.cc} onChange={(e) => upd(r.key, { cc: e.target.value })} aria-label="CC" placeholder="Name <email>; …"
                   className={parseCc(r.cc).bad.length ? 'bad' : ''} title={r.fyi ? `FYI sent ${r.fyi}` : r.cc} /></td>
                 <td><Peek label={`${r.organization || r.name}: status details`} content={
@@ -244,16 +296,16 @@ export function Recipients({ ctx, id }: { ctx: AdminCtx; id: string }) {
             ))}
           </tbody>
         </table>
-        {shown.length === 0 && <div className="empty-state inset">{rows.length ? <><strong>No matches</strong><span>{stage ? `Nobody is ${STAGE_FILTER[stage].label}` : 'Nobody matches'}{q ? `${stage ? ' and matches' : ''} "${filter}"` : ''}.</span></> : <><strong>No recipients yet</strong><span>Paste rows from a spreadsheet, or add people one at a time.</span></>}</div>}
+        {shown.length === 0 && <div className="empty-state inset">{rows.length ? <><strong>No matches</strong><span>{stage ? `Nobody is ${STAGE_FILTER[stage].label}` : 'Nobody matches'}{q ? `${stage ? ' and matches' : ''} "${filter}"` : ''}{ownerFilter ? ` with ${ownerFilter === NO_OWNER ? 'no owner' : 'owner ' + ownerFilter}` : ''}.</span></> : <><strong>No recipients yet</strong><span>Paste rows from a spreadsheet, or add people one at a time.</span></>}</div>}
       </div>
       <div className="table-foot">
-        <button className="btn soft small" type="button" onClick={() => { setRows([...rows, blank()]); setFilter(''); setStage(''); setPage(per ? Math.ceil((rows.length + 1) / per) : 1); }}><PlusIcon />Add person</button>
+        <button className="btn soft small" type="button" onClick={() => { setRows([...rows, blank()]); setFilter(''); setStage(''); setOwnerFilter(''); setPage(per ? Math.ceil((rows.length + 1) / per) : 1); }}><PlusIcon />Add person</button>
         <span className="spacer" />
         <Pagination page={cur} pages={pages} onPage={setPage} />
       </div>
       {confirmDel.node}
       {sending && survey && (
-        <SendDialog ctx={ctx} survey={survey} rows={fullRows} kind={sending} onClose={() => setSending(null)} onRows={(r) => load(r)} />
+        <SendDialog ctx={ctx} survey={survey} rows={fullRows} owners={owners} kind={sending} onClose={() => setSending(null)} onRows={(r) => load(r)} />
       )}
     </main>
   );

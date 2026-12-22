@@ -204,6 +204,9 @@ export function importSurvey(text: string, id: string, titleOverride: string): S
       },
       ...outreach(re, 'invite'),
       ...outreach(re, 'reminder'),
+      // The low-score alert setting is kept when the pasted survey has one. Missing means on.
+      ...(re.lowScore && typeof re.lowScore === 'object'
+        ? { lowScore: { enabled: (re.lowScore as Record<string, unknown>).enabled !== false, to: str((re.lowScore as Record<string, unknown>).to) } } : {}),
     },
     messages: {
       closed: { heading: str(rm.closed?.heading, base.messages.closed.heading), text: str(rm.closed?.text, base.messages.closed.text) },

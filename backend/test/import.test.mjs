@@ -79,3 +79,21 @@ test('rules that point at a rating accept only 1 to 5, as text or numbers', () =
   assert.deepEqual(importSurvey(JSON.stringify(withRule(4)), 'x', '').sections[0].fields[1].showIf.conds[0], { field: 'score', op: 'is', value: '4' });
   assert.deepEqual(problems(withRule(5, 'isNot')), []);
 });
+
+test('the low-score alert setting is kept when present, and left out when it isn\'t', () => {
+  const s = base();
+  s.emails.lowScore = { enabled: true, to: 'owner@unitegps.com' };
+  assert.deepEqual(importSurvey(JSON.stringify(s), 'x', '').emails.lowScore, { enabled: true, to: 'owner@unitegps.com' });
+  s.emails.lowScore = { enabled: false };
+  assert.deepEqual(importSurvey(JSON.stringify(s), 'x', '').emails.lowScore, { enabled: false, to: '' });
+  s.emails.lowScore = { to: 'owner@unitegps.com' };
+  assert.equal(importSurvey(JSON.stringify(s), 'x', '').emails.lowScore.enabled, true, 'missing means on');
+  assert.equal('lowScore' in importSurvey(JSON.stringify(base()), 'x', '').emails, false);
+  // {owner} and {booking_link} pass through untouched, in emails and in the finish-screen button.
+  const b = base();
+  b.emails.invite.body += '\n{booking_link}\n{owner}';
+  b.done = { link: { enabled: true, label: 'Book a call', url: '{booking_link}' } };
+  const out = importSurvey(JSON.stringify(b), 'x', '');
+  assert.ok(out.emails.invite.body.endsWith('{booking_link}\n{owner}'));
+  assert.deepEqual(out.done.link, { enabled: true, label: 'Book a call', url: '{booking_link}' });
+});

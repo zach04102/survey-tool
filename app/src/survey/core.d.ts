@@ -11,6 +11,14 @@ export function isLowScore(field: Field, value: unknown): boolean;
 export function lowScores(survey: Survey, answers: Answers): Array<{ field: Field; value: string }>;
 export interface RatingStats { count: number; low: number; average: number | null; text: string }
 export function ratingStats(field: Field, values: unknown[]): RatingStats;
+export function customerKey(name: unknown): string;
+export function isHoldText(text: unknown): boolean;
+export interface OwnerRow { name: string; email: string; booking: string }
+export interface OwnerInfo { name: string; ok: boolean; email: string; bookingLink: string; note: string }
+export function ownerInfo(owners: OwnerRow[], name: string, domain: string): OwnerInfo;
+export function usesOwnerVars(text: string): boolean;
+export function ownerSkipReason(text: string, row: { ownerOk?: boolean; owner?: string; bookingLink?: string } | null): string;
+export function fillUrl(url: string | undefined, survey: Survey, answers: Answers, vars?: Record<string, string>): string;
 export function isInput(field: Field): boolean;
 export function isListField(field: Field): boolean;
 export function allFields(survey: Survey): Field[];

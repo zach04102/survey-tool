@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Answers, Field, Recipient, Survey, SubmitResult } from '../survey/types';
 import {
-  checkRule, fieldError, fillTemplate, inputFields, isListField, pickVariant, summaryRows, templateVars, validate,
+  checkRule, fieldError, fillTemplate, fillUrl, inputFields, isListField, pickVariant, summaryRows, templateVars, validate,
 } from '../survey/core.js';
 import { clearDraft, loadDraft, saveDraft } from '../draft';
 import { Collapsible, FieldView } from './Fields';
@@ -157,7 +157,8 @@ export function SurveyForm({ survey, recipient, existing, draftToken, submit, on
               delay={!s.showIf?.conds?.length && animate ? (order++) * 60 : undefined}>
               {/* A closed section still renders its fields so it can slide open; the section rule hides it. */}
               {s.fields.filter((f) => checkRule(f.showIf, answers)).map((f) => (
-                <FieldView key={f.id} field={f} value={answers[f.id]} error={errors[f.id]} shake={shake[f.id]}
+                // A link button's address can use {booking_link}; one that comes out empty is hidden.
+                <FieldView key={f.id} field={f.type === 'link' ? { ...f, url: fillUrl(f.url, survey, answers, vars) } : f} value={answers[f.id]} error={errors[f.id]} shake={shake[f.id]}
                   onChange={onChange} onBlurCheck={onBlurCheck} register={register} />
               ))}
             </SectionCard>
@@ -181,7 +182,9 @@ export function DoneView({ survey, recipient, answers }: { survey: Survey; recip
   const d = survey.done;
   const vars = templateVars(survey, recipient);
   const rows = d.showSummary ? summaryRows(survey, answers, recipient, d.summaryFields) : [];
-  const showLink = d.link?.enabled && d.link.url && checkRule(d.link.showIf, answers);
+  // The button's address can use {booking_link}; one that comes out empty is hidden.
+  const linkUrl = d.link?.enabled ? fillUrl(d.link.url, survey, answers, vars) : '';
+  const showLink = !!linkUrl && checkRule(d.link.showIf, answers);
   return (
     <section>
       <svg className="done-mark" viewBox="0 0 72 72" aria-hidden="true"><circle cx="36" cy="36" r="34" /><path d="M22 37l9 9 19-20" /></svg>
@@ -196,7 +199,7 @@ export function DoneView({ survey, recipient, answers }: { survey: Survey; recip
       )}
       {showLink && (
         <div className="actions reveal" style={{ animationDelay: '180ms' }}>
-          <a className="btn" href={d.link.url} target="_blank" rel="noopener">{d.link.label}</a>
+          <a className="btn" href={linkUrl} target="_blank" rel="noopener">{d.link.label}</a>
         </div>
       )}
       {d.footer && <p className="hint after">{d.footer}</p>}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, type RecipientRow } from '../api';
+import { ApiError, type OwnerOption, type RecipientRow } from '../api';
 import type { Survey } from '../survey/types';
-import { EMAIL_RE, ccVars, fillTemplate, parseCc, templateVars, tidyEmail } from '../survey/core.js';
+import { EMAIL_RE, ccVars, fillTemplate, ownerSkipReason, parseCc, templateVars, tidyEmail, usesOwnerVars } from '../survey/core.js';
 import type { AdminCtx } from './AdminApp';
 import { toast } from '../components/ui';
 
@@ -18,9 +18,15 @@ interface Senders {
 
 const SENDER_STORE = 'survey-sender';
 
-/** Mirrors the server's rules so the list here is the list it will check against. */
-export function sendPlan(rows: RecipientRow[], kind: SendKind, gapDays = 3) {
+const emailText = (t?: { subject: string; body: string }) => (t ? (t.subject || '') + (t.body || '') : '');
+
+/**
+ * Mirrors the server's rules so the list here is the list it will check against. With the survey, an email that
+ * uses {owner} or {booking_link} skips rows that can't fill it in (invites also check the FYI for rows with CCs).
+ */
+export function sendPlan(rows: RecipientRow[], kind: SendKind, gapDays = 3, survey?: Survey) {
   const go: RecipientRow[] = [], skip: Array<RecipientRow & { why: string }> = [];
+  const mainText = emailText(survey?.emails?.[kind]), fyiText = kind === 'invite' ? emailText(survey?.emails?.fyi) : '';
   for (const r of rows) {
     let why = '';
     if (!r.token || !r.link) why = 'No link yet';
@@ -32,19 +38,23 @@ export function sendPlan(rows: RecipientRow[], kind: SendKind, gapDays = 3) {
     else if (kind === 'invite' && r.invited) why = 'Already invited';
     else if (kind === 'reminder' && !r.invited) why = 'Not invited yet';
     else if (kind === 'reminder' && r.reminded && Date.now() - new Date(r.reminded).getTime() < gapDays * 864e5) why = `Reminded in the last ${gapDays} days`;
+    if (!why) why = ownerSkipReason(mainText + (fyiText && parseCc(r.cc || '').list.length ? fyiText : ''), r);
     if (why) skip.push({ ...r, why }); else go.push(r);
   }
   return { go, skip };
 }
 
-export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
-  ctx: AdminCtx; survey: Survey; rows: RecipientRow[]; kind: SendKind; onClose: () => void; onRows: (rows: RecipientRow[]) => void;
+export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }: {
+  ctx: AdminCtx; survey: Survey; rows: RecipientRow[]; owners: OwnerOption[]; kind: SendKind; onClose: () => void; onRows: (rows: RecipientRow[]) => void;
 }) {
   const [snd, setSnd] = useState<Senders | null>(null);
   const [loadError, setLoadError] = useState('');
   const [from, setFrom] = useState('');
   const [fromName, setFromName] = useState('');
   const [replyTo, setReplyTo] = useState('');
+  // Replies go to each customer's owner: ticked to start with when anyone on the list has an owner.
+  const anyOwner = rows.some((r) => r.ownerOk && r.ownerEmail);
+  const [replyOwners, setReplyOwners] = useState(anyOwner);
   const [testedSig, setTestedSig] = useState('');
   const [testedAt, setTestedAt] = useState('');
   const [typed, setTyped] = useState('');
@@ -77,19 +87,31 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
     return () => document.removeEventListener('keydown', esc);
   }, [busy, onClose]);
 
-  const plan = useMemo(() => sendPlan(rows, kind, snd?.reminderGapDays), [rows, kind, snd]);
+  const plan = useMemo(() => sendPlan(rows, kind, snd?.reminderGapDays, survey), [rows, kind, snd, survey]);
   const n = plan.go.length;
   const ccCount = (r: RecipientRow) => parseCc(r.cc || '').list.length;
   const withCc = plan.go.filter((r) => ccCount(r) > 0);
   const fyiCount = kind === 'reminder' ? 0 : withCc.reduce((t, r) => t + ccCount(r), 0);
   const total = kind === 'fyi' ? fyiCount : n + (kind === 'invite' ? fyiCount : 0);
-  const sig = JSON.stringify([from, fromName.trim(), replyTo.trim(), tpl?.subject, tpl?.body, fyiTpl?.subject, fyiTpl?.body]);
+  const toOwners = replyOwners && anyOwner;
+  const replyFor = (r?: RecipientRow) => (toOwners && r?.ownerOk && r.ownerEmail ? r.ownerEmail : replyTo.trim());
+  // Like the server's fingerprint: the Owners tab is part of the test only when the email or the replies use it.
+  const ownerPart = toOwners || usesOwnerVars(emailText(tpl) + emailText(fyiTpl)) ? [toOwners, owners.map((o) => [o.name, o.email, o.bookingLink])] : [];
+  const sig = JSON.stringify([from, fromName.trim(), replyTo.trim(), tpl?.subject, tpl?.body, fyiTpl?.subject, fyiTpl?.body, ...ownerPart]);
+  /** How many of the people getting it reply to each owner, and how many to the other address. */
+  const replyCounts = (() => {
+    const by = new Map<string, number>();
+    let rest = 0;
+    for (const r of plan.go) { if (r.ownerOk && r.ownerEmail) by.set(r.owner || r.ownerEmail, (by.get(r.owner || r.ownerEmail) || 0) + 1); else rest++; }
+    return { by: [...by.entries()], rest };
+  })();
   const tested = testedSig === sig;
 
   const sample = withCc[0] || plan.go[0] || rows.find((r) => r.link);
   const sampleCc = sample ? parseCc(sample.cc || '').list : [];
   const fill = (t: string, cc?: { name: string; email: string }) => sample
-    ? tidyEmail(fillTemplate(t, survey, {}, { ...templateVars(survey, sample), link: cc ? '' : sample.link, title: survey.title, sender: fromName.trim(), ...ccVars(sampleCc, cc || null) }))
+    ? tidyEmail(fillTemplate(t, survey, {}, { ...templateVars(survey, sample), link: cc ? '' : sample.link, title: survey.title, sender: fromName.trim(),
+        owner: sample.ownerOk ? sample.owner || '' : '', booking_link: sample.ownerOk ? sample.bookingLink || '' : '', ...ccVars(sampleCc, cc || null) }))
     : t;
   const people = (k: number) => `${k} ${k === 1 ? 'person' : 'people'}`;
 
@@ -111,7 +133,7 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
   const canTest = !!snd && !snd.error && snd.me.google && !!from && tplOk && (kind !== 'invite' || fyiOk) && !busy;
   const canSend = !!snd && blockers.length === 0 && n > 0 && tested && typed.trim() === String(n) && !busy;
 
-  const senderBody = () => ({ id: survey.id, kind, from, fromName: fromName.trim(), replyTo: replyTo.trim() });
+  const senderBody = () => ({ id: survey.id, kind, from, fromName: fromName.trim(), replyTo: replyTo.trim(), ...(toOwners ? { replyOwners: true } : {}) });
   const remember = () => { try { localStorage.setItem(SENDER_STORE, JSON.stringify({ from, fromName: fromName.trim(), replyTo: replyTo.trim() })); } catch { /* fine */ } };
 
   const sendTest = async () => {
@@ -179,8 +201,14 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
               <label className="ed-field"><span className="ed-label">Name</span>
                 <input value={fromName} onChange={(e) => setFromName(e.target.value)} disabled={!!busy} /></label>
             </div>
-            <label className="ed-field"><span className="ed-label">Replies go to</span>
+            {anyOwner && (
+              <label className="check"><input type="checkbox" checked={replyOwners} onChange={(e) => setReplyOwners(e.target.checked)} disabled={!!busy} /> Send replies to each customer's owner</label>
+            )}
+            <label className="ed-field"><span className="ed-label">{toOwners ? 'Everyone else\'s replies go to' : 'Replies go to'}</span>
               <input value={replyTo} onChange={(e) => setReplyTo(e.target.value)} disabled={!!busy} className={replyTo && !EMAIL_RE.test(replyTo) ? 'bad' : ''} /></label>
+            {toOwners && n > 0 && (
+              <p className="ed-hint reply-counts">Replies: {[...replyCounts.by.map(([name, k]) => `${k} to ${name}`), ...(replyCounts.rest ? [`${replyCounts.rest} to ${replyTo.trim() || 'the From address'}`] : [])].join(' · ')}</p>
+            )}
             <p className="ed-hint">Only addresses this Google account can send as are listed. To add a shared address like success@, add it under Gmail settings &gt; Accounts &gt; Send mail as, on the account that runs the Sheet.</p>
           </section>
 
@@ -189,7 +217,7 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
               <h3>What {sample.organization || sample.name} will get</h3>
               <div className="email-preview">
                 <div><span>From</span>{fromName.trim() ? `${fromName.trim()} <${from}>` : from}</div>
-                {replyTo.trim() && <div><span>Reply to</span>{replyTo.trim()}</div>}
+                {replyFor(sample) && <div><span>Reply to</span>{replyFor(sample)}</div>}
                 <div><span>To</span>{sample.email || '(no email)'}</div>
                 <div><span>Subject</span><strong>{fill(tpl.subject)}</strong></div>
                 <pre>{fill(tpl.body)}</pre>
@@ -202,7 +230,7 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
               <p className="hint">Each CC gets their own copy, right after the invite goes out. No link.</p>
               <div className="email-preview">
                 <div><span>From</span>{fromName.trim() ? `${fromName.trim()} <${from}>` : from}</div>
-                {replyTo.trim() && <div><span>Reply to</span>{replyTo.trim()}</div>}
+                {replyFor(sample) && <div><span>Reply to</span>{replyFor(sample)}</div>}
                 <div><span>To</span>{sampleCc[0].email}{sampleCc.length > 1 ? ` (and ${sampleCc.length - 1} more, separately)` : ''}</div>
                 <div><span>Subject</span><strong>{fill((kind === 'fyi' ? tpl : fyiTpl)!.subject, sampleCc[0])}</strong></div>
                 <pre>{fill((kind === 'fyi' ? tpl : fyiTpl)!.body, sampleCc[0])}</pre>
@@ -224,7 +252,7 @@ export function SendDialog({ ctx, survey, rows, kind, onClose, onRows }: {
 
           <section className="send-step">
             <h3>1. Send yourself a test</h3>
-            <p className="hint">Required before every send. It goes only to {snd.me.email || 'you'}{kind === 'invite' && fyiCount > 0 ? ', and includes a test of the FYI email' : ''}. Changing the email or the sender needs a new test.</p>
+            <p className="hint">Required before every send. It goes only to {snd.me.email || 'you'}{kind === 'invite' && fyiCount > 0 ? ', and includes a test of the FYI email' : ''}. Changing the email or the sender needs a new test{ownerPart.length ? ', and so does changing the Owners tab' : ''}.</p>
             <button className="btn outline small" type="button" onClick={sendTest} disabled={!canTest}>{busy === 'test' ? 'Sending test…' : tested ? 'Send another test' : 'Send me a test'}</button>
             {tested && <p className="hint">Test sent at {testedAt}. Check your inbox before sending.</p>}
           </section>

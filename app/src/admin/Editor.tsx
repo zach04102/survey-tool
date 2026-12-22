@@ -12,7 +12,7 @@ import { newSection } from './templates';
 import { Chip, DatePicker, PlusIcon, SectionLabel, Segmented, toast, useConfirm } from '../components/ui';
 
 type Tab = 'questions' | 'page' | 'done' | 'emails';
-const SAMPLE: Recipient = { organization: 'Sample District', name: 'Alex Sample', email: 'alex@example.org' };
+const SAMPLE: Recipient = { organization: 'Sample District', name: 'Alex Sample', email: 'alex@example.org', owner: 'Sam Owner', bookingLink: 'https://example.org/book' };
 
 const DEFAULT_EMAILS: EmailSettings = {
   confirmation: { enabled: false, toField: '', subject: '', body: { default: '', variants: [] }, includeSummary: true, fromName: 'UniteGPS', replyTo: '' },
@@ -95,6 +95,9 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
   };
 
   const emailFields = inputFields(survey).filter((f) => f.type === 'email');
+  const hasRating = inputFields(survey).some((f) => f.type === 'rating');
+  // Missing means on: a survey with a rating alerts the owner unless this is turned off.
+  const lowScore = emails.lowScore || { enabled: true, to: '' };
 
   return (
     <main className={'editor' + (showPreview ? '' : ' no-preview')}>
@@ -173,7 +176,7 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
             <div className="tab-body card">
               <TextIn label="Heading" value={survey.done.heading} onChange={(v) => set({ done: { ...survey.done, heading: v } })} />
               <VariantsEditor survey={survey} label="Message" value={survey.done.text} onChange={(t) => set({ done: { ...survey.done, text: t } })}
-                hint="Use {organization}, {name}, or {questionId} for an answer." />
+                hint="Use {organization}, {name}, {owner} (the customer's owner), or {questionId} for an answer." />
               <Check label="Show a summary of their answers" checked={survey.done.showSummary} onChange={(v) => set({ done: { ...survey.done, showSummary: v } })} />
               {survey.done.showSummary && (
                 <div className="ed-field">
@@ -190,7 +193,7 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
               <Check label="Show a button" checked={survey.done.link.enabled} onChange={(v) => set({ done: { ...survey.done, link: { ...survey.done.link, enabled: v } } })} />
               {survey.done.link.enabled && <>
                 <TextIn label="Button text" value={survey.done.link.label} onChange={(v) => set({ done: { ...survey.done, link: { ...survey.done.link, label: v } } })} />
-                <TextIn label="Button link" value={survey.done.link.url} placeholder="https://" onChange={(v) => set({ done: { ...survey.done, link: { ...survey.done.link, url: v } } })} />
+                <TextIn label="Button link" value={survey.done.link.url} placeholder="https://" hint="Use {booking_link} for the owner's booking page. The button is hidden for a customer with no booking link." onChange={(v) => set({ done: { ...survey.done, link: { ...survey.done.link, url: v } } })} />
                 <RuleEditor survey={survey} rule={survey.done.link.showIf} label="Show the button only if" onChange={(r) => set({ done: { ...survey.done, link: { ...survey.done.link, showIf: r } } })} />
               </>}
               <TextIn label="Small print" value={survey.done.footer} onChange={(v) => set({ done: { ...survey.done, footer: v } })} />
@@ -210,7 +213,7 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                     </select></label>
                   <TextIn label="Subject" value={emails.confirmation.subject} onChange={(v) => setEmails({ confirmation: { ...emails.confirmation, subject: v } })} />
                   <VariantsEditor survey={survey} label="Body" value={emails.confirmation.body} onChange={(b) => setEmails({ confirmation: { ...emails.confirmation, body: b } })}
-                    hint="Plain text. Use {organization}, {name}, or {questionId} for an answer." />
+                    hint="Plain text. Use {organization}, {name}, {owner}, {booking_link}, or {questionId} for an answer." />
                   <Check label="Add a list of their answers at the end" checked={emails.confirmation.includeSummary} onChange={(v) => setEmails({ confirmation: { ...emails.confirmation, includeSummary: v } })} />
                   <TextIn label="From name" value={emails.confirmation.fromName} onChange={(v) => setEmails({ confirmation: { ...emails.confirmation, fromName: v } })} hint="Emails come from your Google account with this name." />
                   <TextIn label="Replies go to" value={emails.confirmation.replyTo} onChange={(v) => setEmails({ confirmation: { ...emails.confirmation, replyTo: v } })} placeholder="support@unitegps.com" />
@@ -229,8 +232,8 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                       <TextIn label="Subject" value={em.subject} onChange={(v) => setEmails({ [kind]: { ...em, subject: v } })} />
                       <TextIn label="Body" multiline value={em.body} onChange={(v) => setEmails({ [kind]: { ...em, body: v } })}
                         hint={kind === 'invite'
-                          ? 'Plain text. {link} is required. Also: {name}, {organization}, {deadline}, {title}, {sender} (the From name you pick when sending), and {cc_line}, which becomes "I\'ve also let Laura and Neil know this is coming." when the row has CCs and disappears when it doesn\'t.'
-                          : 'Plain text. {link} is required. Also: {name}, {organization}, {deadline}, {title}, and {sender} (the From name you pick when sending).'} />
+                          ? 'Plain text. {link} is required. Also: {name}, {organization}, {deadline}, {title}, {sender} (the From name you pick when sending), and {cc_line}, which becomes "I\'ve also let Laura and Neil know this is coming." when the row has CCs and disappears when it doesn\'t. {owner} and {booking_link} are the customer\'s owner and their booking page; a customer who can\'t fill them in is skipped.'
+                          : 'Plain text. {link} is required. Also: {name}, {organization}, {deadline}, {title}, {sender} (the From name you pick when sending), and {owner} and {booking_link} (the customer\'s owner; a customer who can\'t fill them in is skipped).'} />
                       {!em.body.includes('{link}') && <p className="field-msg">Add {'{link}'} so people get their link.</p>}
                     </> : (
                       <button className="btn soft small" type="button" onClick={() => setEmails({ [kind]: { ...SUGGESTED[kind] } })}>Start from a suggested {kind} email</button>
@@ -244,12 +247,23 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                 {emails.fyi ? <>
                   <TextIn label="Subject" value={emails.fyi.subject} onChange={(v) => setEmails({ fyi: { ...emails.fyi!, subject: v } })} />
                   <TextIn label="Body" multiline value={emails.fyi.body} onChange={(v) => setEmails({ fyi: { ...emails.fyi!, body: v } })}
-                    hint="Plain text. {cc_name} is the CC's first name. {name} is the main contact who got the link. Also: {organization}, {deadline}, {title}, {sender}." />
+                    hint="Plain text. {cc_name} is the CC's first name. {name} is the main contact who got the link. Also: {organization}, {deadline}, {title}, {sender}, {owner}, {booking_link}." />
                   {(emails.fyi.subject + emails.fyi.body).includes('{link}') && <p className="field-msg">Take {'{link}'} out. Only the main contact gets the link.</p>}
                 </> : (
                   <button className="btn soft small" type="button" onClick={() => setEmails({ fyi: { ...SUGGESTED.fyi } })}>Start from a suggested FYI email</button>
                 )}
               </div>
+              {hasRating && (
+                <div className="card">
+                  <h3>Low-score alert</h3>
+                  <p className="hint">When someone gives a low score, the customer's owner gets an email with every answer. It has no reply-to, so nobody replies to the customer by accident.</p>
+                  <Check label="Email the owner when a score is low" checked={lowScore.enabled !== false} onChange={(v) => setEmails({ lowScore: { ...lowScore, enabled: v } })} />
+                  {lowScore.enabled !== false && (
+                    <TextIn label="If the customer has no owner, send it to" value={lowScore.to} onChange={(v) => setEmails({ lowScore: { ...lowScore, enabled: true, to: v } })}
+                      hint={'Left empty, it goes to the "To your team" address below.'} />
+                  )}
+                </div>
+              )}
               <div className="card">
                 <h3>To your team</h3>
                 <Check label="Email us each time someone answers" checked={emails.notification.enabled} onChange={(v) => setEmails({ notification: { ...emails.notification, enabled: v } })} />

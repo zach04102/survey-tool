@@ -63,6 +63,25 @@ A **Rating (1 to 5)** question shows five buttons in a row. In the builder you c
 - The Responses page shows a line per rating question above the cards, like "Score: 4.2 average · 18 scores · 3 low". Click the low count to show only those responses. The average always covers every response. On the cards and the Recipients hover card a rating is a chip, in the warning color when it is low.
 - A rating hidden by a show-if rule is never saved and never counts as low.
 
+## Customer owners
+
+Each customer can have an **owner**: the teammate responsible for it. Two tabs in the Sheet hold this, shared by every survey. **Survey tool > Set up / update tabs** creates them.
+
+| Tab | Columns | Who fills it in |
+| --- | --- | --- |
+| **Owners** | Name, Email, Booking link | You, by hand in the Sheet. One row per teammate. |
+| **Customers** | Customer, Owner, On hold, Hold reason, Held by, Held at | The app. Hand edits are obeyed too. |
+
+- A customer is matched to a Recipients row by its organization name, ignoring capitals and extra spaces. So an owner applies in every survey that lists that customer.
+- An owner can be used only if their name is in Owners with a valid `ADMIN_DOMAIN` email. A booking link counts only if it starts with `https://`. The Recipients screen says what's missing ("Not in the Owners tab", "No booking link").
+- **On the Recipients screen:** each row has an Owner dropdown. Changing it changes every row of that customer on the list, and it saves with the list. "Paste from a spreadsheet" has an "Owner for these rows" picker. You can filter by owner, and Copy list ends with an Owner column. A row with no organization can't have an owner.
+- Renaming a customer in a saved row copies its owner (and its hold) to the new name when the new name has none.
+- **In emails:** `{owner}` is the owner's name and `{booking_link}` their booking page. They work in invites, reminders, FYIs, confirmation emails, the finish screen, and the address of link buttons and the finish-screen button (a button whose address comes out empty is hidden). An invite, reminder or FYI that uses one skips a row that can't fill it in, with the reason "No owner yet" or "No booking link for …". The survey page only ever gets the owner's name and booking link, never their email, and only when the survey uses one of them.
+- **Replies:** the send window has "Send replies to each customer's owner", ticked when anyone on the list has an owner. Everyone else's replies go to the address you type. The From address and name don't change. The test email uses the sample row's owner so you can check it. When replies go to owners, or the email uses `{owner}` or `{booking_link}`, changing the Owners tab needs a new test.
+- **Low-score alert:** when a submitted rating is low, the owner gets an email with every answer and a link to the Sheet (no reply-to, so nobody replies to the customer by accident). With no usable owner it goes to the address set under Edit survey > Emails > Low-score alert, then to the "To your team" address. One alert per submission; answering again with the same score sends no second alert.
+- Owners only get emails and look at the Sheet. They don't need to sign in to the admin side.
+- If the two tabs don't exist yet, everything works as if nobody had an owner.
+
 ## Link-open tracking (Invited → Opened → Started → Submitted)
 
 Recipients shows where each person stands after the invite. It works for every survey and needs no extra Google permissions: the survey page tells the backend, and the backend writes four columns on that survey's Recipients tab.

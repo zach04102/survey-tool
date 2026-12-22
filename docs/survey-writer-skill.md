@@ -148,6 +148,8 @@ These work in `heading`, `intro`, the finish screen and emails:
 - `{deadline}`: shown like "April 1".
 - `{questionId}`: that answer, readable. Tiles show their label, months get the year ("March 2027"), a rating reads "4 out of 5".
 
+- `{owner}`, `{booking_link}`: the teammate who owns this customer, and their booking page. The team sets each customer's owner on the Recipients screen. Both are blank for a customer with no owner. In an invite or reminder, a customer who can't fill them in is skipped, so only use them when the team says customers have owners.
+
 An answer wins over the recipient value with the same name, so a `name` question beats the list's name.
 
 ## Finish screen (`done`)
@@ -164,6 +166,8 @@ An answer wins over the recipient value with the same name, so a `name` question
 }
 ```
 
+A button's `url` (the finish-screen `link`, or a `link` question) can be `"{booking_link}"`. The button is hidden for a customer whose owner has no booking link.
+
 `text` can be a plain string. With `variants`, the first one whose rule passes is shown, otherwise `default`. Leave `summaryFields` empty to list every answer.
 
 ## Emails
@@ -177,6 +181,7 @@ An answer wins over the recipient value with the same name, so a `name` question
     "includeSummary": true, "fromName": "UniteGPS", "replyTo": "support@unitegps.com"
   },
   "notification": { "enabled": true, "to": "zach@unitegps.com", "subject": "Feedback: {organization} ({rating})" },
+  "lowScore": { "enabled": true, "to": "zach@unitegps.com" },
   "invite": { "subject": "A quick question for {organization}", "body": "Hi {name},\n\nCould you answer a few quick questions? It takes about 3 minutes:\n{link}\n\nThanks,\n{sender}" },
   "reminder": { "subject": "Reminder: a quick question for {organization}", "body": "Hi {name},\n\nJust a reminder to answer these few questions:\n{link}\n\nThanks,\n{sender}" }
 }
@@ -184,7 +189,8 @@ An answer wins over the recipient value with the same name, so a `name` question
 
 - `confirmation` goes to the respondent; `toField` is the id of an email question. Bodies are plain text with `\n` line breaks.
 - `notification` goes to the team and automatically lists every answer plus a link to the Sheet.
-- `invite` and `reminder` (both optional) are the emails the team sends from the Recipients screen. Each is `{ "subject", "body" }`, plain text. The body **must** contain `{link}`, which becomes that person's private link. They can also use `{name}`, `{organization}`, `{deadline}`, `{title}` (the survey title) and `{sender}` (the From name picked when sending). The reminder only goes to people who were invited and haven't answered. Leave them out and the team writes them in the builder.
+- `lowScore` only matters when the survey has a `rating`. When someone gives a low score, the customer's owner gets an email with every answer. `to` is who gets it when the customer has no owner (after that, the `notification` address). Leave it out and it is on.
+- `invite` and `reminder` (both optional) are the emails the team sends from the Recipients screen. Each is `{ "subject", "body" }`, plain text. The body **must** contain `{link}`, which becomes that person's private link. They can also use `{name}`, `{organization}`, `{deadline}`, `{title}` (the survey title), `{sender}` (the From name picked when sending), and `{owner}` and `{booking_link}` (see Placeholders). The reminder only goes to people who were invited and haven't answered. Leave them out and the team writes them in the builder.
 - UniteGPS email voice: short sentences, plain words, "Thanks," sign-off. No marketing tone.
 
 ## Good surveys for district contacts
@@ -202,5 +208,5 @@ An answer wins over the recipient value with the same name, so a `name` question
 - Every rule points at an earlier question, and every rule `value` is one of that question's options.
 - Choice questions have `options`; tiles have 2–4 options with `value`, `label`, `description`. A `rating` has no `options`, and its `lowAt` (if set) is 1, 2, 3 or 4.
 - If you wrote `invite` or `reminder` emails, each body has `{link}`.
-- Placeholders in text refer to real question ids or `organization`/`name`/`email`/`deadline`.
+- Placeholders in text refer to real question ids or `organization`/`name`/`email`/`deadline`/`owner`/`booking_link`.
 - The JSON parses: quotes, commas, brackets.
