@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Answers, Field, Recipient, Survey, SubmitResult } from '../survey/types';
 import {
-  checkRule, fieldError, fillTemplate, fillUrl, inputFields, isListField, pickVariant, summaryRows, templateVars, validate,
+  checkRule, emailRating, fieldError, fillTemplate, fillUrl, greetTemplate, inputFields, isListField, pickVariant, ratingValue, summaryRows, templateVars, validate,
 } from '../survey/core.js';
 import { clearDraft, loadDraft, saveDraft } from '../draft';
 import { Collapsible, FieldView } from './Fields';
@@ -33,12 +33,20 @@ export interface SurveyFormProps {
    */
   onFirstChange?: () => void;
   networkMessage?: string;
+  /** A score picked in the email ("1" to "5"). Filled into the survey's emailed rating; nothing is saved until they submit. */
+  pickedScore?: string;
 }
 
-export function SurveyForm({ survey, recipient, existing, draftToken, submit, onDone, onFirstChange, networkMessage }: SurveyFormProps) {
+export function SurveyForm({ survey, recipient, existing, draftToken, submit, onDone, onFirstChange, networkMessage, pickedScore }: SurveyFormProps) {
   const start = useMemo(() => initialAnswers(survey, recipient, existing), [survey, recipient, existing]);
   const draft = useMemo(() => (draftToken ? loadDraft(survey.id, draftToken) : null), [survey.id, draftToken]);
-  const [answers, setAnswers] = useState<Answers>(() => (draft ? { ...start, ...draft } : start));
+  // The score they clicked in the email beats an earlier draft or saved answer: it's the newest thing they told us.
+  const rating = useMemo(() => emailRating(survey), [survey]);
+  const picked = ratingValue(pickedScore);
+  const [answers, setAnswers] = useState<Answers>(() => {
+    const a = draft ? { ...start, ...draft } : start;
+    return picked && rating ? { ...a, [rating.id]: picked } : a;
+  });
   const [showDraftNote, setShowDraftNote] = useState(!!draft);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [shake, setShake] = useState<Record<string, number>>({});
@@ -136,11 +144,14 @@ export function SurveyForm({ survey, recipient, existing, draftToken, submit, on
       {survey.heading && <h1 className="reveal">{fillTemplate(survey.heading, survey, answers, vars)}</h1>}
       {survey.intro && (
         <p className="lede reveal" style={{ animationDelay: '60ms' }}>
-          <RichText text={fillTemplate(survey.intro, survey, answers, vars)} />
+          <RichText text={fillTemplate(greetTemplate(survey.intro, vars.name), survey, answers, vars)} />
         </p>
       )}
       {survey.countdown && survey.deadline && <Countdown deadline={survey.deadline} text={survey.countdownText} />}
       {existing && survey.resubmitNotice && <div className="notice info">{survey.resubmitNotice}</div>}
+      {picked && rating && answers[rating.id] === picked && (
+        <div className="notice info" role="status">You picked {picked} out of 5. Press {survey.submitLabel || 'Submit'} below to finish.</div>
+      )}
       {showDraftNote && (
         <div className="notice draft">
           <span>We kept the answers you started earlier on this device.</span>

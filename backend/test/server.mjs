@@ -9,7 +9,7 @@ const port = +(process.argv[2] || 8790);
 const ss = legacySheet();
 const gs = load(ss);
 gs.ctx.setupSurveyTool();
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
 
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');

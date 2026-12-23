@@ -18,6 +18,8 @@ export function RespondentApp() {
   const [state, setState] = useState<State>({ view: 'loading' });
   // &preview=1 marks our own clicks (test emails, "Open their link"): nothing about them is tracked.
   const preview = useRef(new URLSearchParams(window.location.search).get('preview') === '1').current;
+  // &score=4: the button they clicked in a designed email.
+  const score = useRef(new URLSearchParams(window.location.search).get('score') || '').current;
   const loaded = useRef(false);
   const startedSent = useRef(false);
 
@@ -56,10 +58,15 @@ export function RespondentApp() {
           </div>
         )}
         <SurveyForm survey={survey} recipient={boot.recipient} existing={boot.existing} draftToken={boot.token}
-          submit={(answers) => submitAnswers(boot.token, answers)}
+          pickedScore={score} submit={(answers) => submitAnswers(boot.token, answers)}
           onFirstChange={() => {
             if (startedSent.current) return;
             startedSent.current = true;
+            // From here on their own changes count, so a refresh must not bring the emailed score back.
+            if (score) {
+              const u = new URL(window.location.href); u.searchParams.delete('score');
+              window.history.replaceState(null, '', u);
+            }
             noteStarted(boot.token, preview);
           }}
           onDone={(answers) => { setState({ view: 'done', boot, answers }); confetti(); }} />

@@ -94,7 +94,7 @@ export interface RecipientRow { token: string; organization: string; name: strin
   /** The customer's hold, from the Customers tab. It only counts in a survey that follows the hold list (holdCounts). */
   onHold?: boolean; holdReason?: string; heldBy?: string; heldAt?: string }
 /** One person in the Owners tab, as the admin side sees them. */
-export interface OwnerOption { name: string; email: string; ok: boolean; bookingLink: string; note: string }
+export interface OwnerOption { name: string; email: string; ok: boolean; bookingLink: string; note: string; title?: string }
 export interface AdminError { ok: false; error: string }
 
 export class AuthError extends Error {}
