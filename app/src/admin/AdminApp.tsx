@@ -11,6 +11,7 @@ import { Responses } from './Responses';
 import { Chip, CountBadge, Dialog, EditIcon, InboxIcon, ListIcon, MoonIcon, PeopleIcon, PlusIcon, SheetIcon, SignOutIcon, SunIcon } from '../components/ui';
 import { getPref, resolved, setPref } from '../theme';
 import './admin.css';
+import './phone.css';
 
 const KEY_STORE = 'survey-admin-key';
 function storedKey(): string {
@@ -148,8 +149,8 @@ export default function AdminApp({ route }: { route: string }) {
           </>}
         </nav>
         <div className="sidebar-foot">
-          {meta.sheetUrl && <a className="nav-item" href={meta.sheetUrl} target="_blank" rel="noopener"><SheetIcon /><span>Open the Sheet</span></a>}
-          <button type="button" className="nav-item" onClick={() => signOut(true)}><SignOutIcon /><span>Sign out</span></button>
+          {meta.sheetUrl && <a className="nav-item" href={meta.sheetUrl} target="_blank" rel="noopener" aria-label="Open the Sheet" title="Open the Sheet"><SheetIcon /><span>Open the Sheet</span></a>}
+          <button type="button" className="nav-item" aria-label="Sign out" title="Sign out" onClick={() => signOut(true)}><SignOutIcon /><span>Sign out</span></button>
         </div>
       </aside>
       <div className="shell-main">
@@ -322,8 +323,8 @@ function SurveyList({ ctx, initial, onUsed }: { ctx: AdminCtx; initial: SurveySu
                   <span>{s.recipients} {s.recipients === 1 ? 'recipient' : 'recipients'} · {s.responses} {s.responses === 1 ? 'response' : 'responses'}</span>
                 </div>
                 {s.recipients > 0 && (
-                  <div className="rate-bar" title={`${Math.round((s.responses / s.recipients) * 100)}% answered`}>
-                    <span style={{ width: `${Math.min(100, Math.round((s.responses / s.recipients) * 100))}%` }} />
+                  <div className="rate-line">
+                    <div className="rate-bar"><span style={{ width: `${Math.min(100, Math.round((s.responses / s.recipients) * 100))}%` }} /></div>
                     <em>{Math.round((s.responses / s.recipients) * 100)}% answered</em>
                   </div>
                 )}

@@ -1,0 +1,103 @@
+/* The admin side on small screens. Loaded after admin.css, so these win. Wider screens are untouched. */
+
+/* iPhones zoom the page in when a field's text is under 16px, and stay zoomed. */
+@media (max-width: 860px) {
+  .admin.admin :is(input, select, textarea):not(.sec-title) { font-size: 16px; }
+}
+
+@media (max-width: 640px) {
+  .admin-main, .admin-main.wide { padding: 16px 16px 48px; }
+  .admin .card { padding: 16px; }
+  .admin .btn { height: 40px; justify-content: center; }
+  .admin .btn.small { height: 36px; }
+  .admin .icon-btn { width: 36px; height: 36px; }
+
+  /* Navigation: two even columns under the logo */
+  .sidebar { padding: 8px 12px 10px; }
+  .sidebar-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  .sidebar-nav .nav-item { width: 100%; gap: 6px; padding: 8px; }
+  .sidebar-nav .nav-item svg { display: none; }
+
+  /* Page heads: the title on its own line, then the buttons side by side */
+  .admin-head { gap: 8px; }
+  .admin-head > div { flex: 1 1 100%; min-width: 0; }
+  .admin-head > div ~ .spacer { display: none; }
+  .admin-head > div ~ .btn { flex: 1 1 140px; }
+
+  /* All surveys: the three numbers in one row; links with room for a thumb */
+  .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+  .kpi { padding: 10px 12px; align-content: start; }
+  .kpi-num { font-size: 24px; line-height: 30px; }
+  .survey-row { gap: 6px; }
+  .survey-row-main { flex: 1 1 100%; min-width: 0; }
+  .rate-bar { flex: 1 1 0; }
+  .survey-row-links { flex: 1 1 100%; gap: 20px; }
+  .survey-row-links a { padding: 10px 0 4px; }
+
+  /* Editor */
+  .editor-bar { padding: 10px 16px; }
+  .editor-bar > .spacer { display: none; }
+  .editor-title { flex: 1 1 100%; min-width: 0; flex-wrap: wrap; }
+  .editor-title input { flex: 1 1 180px; width: 180px; min-width: 0; margin-left: -8px; }
+  .status-select { flex: 1 1 100%; }
+  .status-select select { flex: 1; min-width: 0; }
+  .editor-bar > .btn { flex: 1 1 0; height: 40px; }
+  .editor-msg { margin: 8px 16px 0; }
+  .editor-left { padding: 8px 16px 32px; }
+  .tabs { top: 0; padding: 8px 0; }
+  .tabs .segmented { display: flex; }
+  .tabs .segmented button { flex: 1 0 auto; justify-content: center; padding: 8px; }
+  .preview-bar { padding: 8px 16px; gap: 8px; }
+  .preview-bar .segmented button { padding: 6px 8px; }
+
+  /* A question: its text in full on the first line, its type and buttons under it */
+  .admin .sec-editor { padding: 12px; }
+  .field-item-head { flex-wrap: wrap; gap: 6px 8px; }
+  .field-item-label { flex: 1 1 100%; order: -1; white-space: normal; overflow-wrap: anywhere; }
+  .tile-opt-row { flex-wrap: wrap; }
+  .tile-opt-row input { flex: 1 1 100%; order: -1; }
+  .tile-opt-row select { flex: 1; min-width: 0; }
+  .rule-row select, .rule-row input { flex: 1 1 140px; min-width: 0; max-width: 100%; }
+
+  /* Recipients: each row becomes a card. The labels follow the table's column order in Recipients.tsx. */
+  .showing .spacer { display: none; }
+  .showing > span:first-child { flex: 1 1 100%; }
+  .showing .filter, .showing select.filter.owner-filter { flex: 1 1 100%; width: 100%; max-width: none; height: 40px; }
+  .showing .perpage { margin-right: auto; }
+  .paste .actions { gap: 12px; }
+  .paste-owner { flex: 1 1 100%; flex-wrap: wrap; }
+  .paste-owner select { flex: 1 1 100%; min-width: 0; }
+  .table-wrap { max-height: none; overflow: visible; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  table.grid, table.grid tbody { display: block; }
+  table.grid thead { display: none; }
+  table.grid tbody tr { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; margin-bottom: 12px; padding: 10px 12px 12px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+  table.grid tbody tr td, table.grid tbody tr:nth-child(even) td, table.grid tbody tr:hover td { background: none; }
+  table.grid tbody td { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; min-width: 0; padding: 0; border: 0; order: 1; }
+  table.grid tbody td::before { flex: none; width: 48px; font-size: 13px; color: var(--text-muted); }
+  table.grid tbody td:nth-child(2)::before { content: "Name"; }
+  table.grid tbody td:nth-child(3)::before { content: "Email"; }
+  table.grid tbody td:nth-child(4)::before { content: "Owner"; }
+  table.grid tbody td:nth-child(5)::before { content: "CC"; }
+  table.grid td input, table.grid td select { flex: 1; width: 0; min-width: 0; height: 38px; border-color: var(--border); padding: 6px 8px; }
+  table.grid tbody td:nth-child(1) { order: 0; padding-right: 40px; }
+  table.grid tbody td:nth-child(1) input { font-weight: 600; }
+  table.grid tbody td:nth-child(6) { order: 0; grid-column: 1; min-height: 32px; }
+  table.grid tbody td:nth-child(7) { order: 0; grid-column: 2; }
+  table.grid tbody td.cell-menu { position: absolute; top: 11px; right: 8px; width: auto; }
+  .cell-owner .owner-note { flex: 1 1 100%; padding: 2px 0 0 56px; white-space: normal; }
+  .table-foot { flex-wrap: wrap; }
+
+  /* Windows: more of the screen, with buttons that are easy to reach */
+  .modal-back { padding: 8px; }
+  .modal .actions .btn { flex: 1 1 auto; }
+  .modal.send-dialog { padding: 0; }
+  .modal-head { padding: 8px 8px 8px 16px; }
+  .modal-head .icon-btn { width: 44px; height: 44px; }
+  .modal-body { padding: 0 16px 16px; }
+}
+
+/* The narrowest phones */
+@media (max-width: 350px) {
+  .tabs .segmented button { padding: 8px 5px; font-size: 13px; }
+}
