@@ -1594,7 +1594,7 @@ test('design: sent as plain text plus HTML, with each row\'s own link, and every
   const [one, two] = mails;
   assert.ok(one.body.startsWith('Hi there,\n') && one.html.includes('>Hi there,<'));
   assert.ok(two.html.includes('Hi &lt;b&gt;Bo&lt;/b&gt; &amp; &quot;Co&quot;,') && !two.html.includes('<b>Bo'));
-  assert.ok(one.html.includes('Customer Success, UniteGPS') && one.html.includes('>SO<') && one.html.includes('>Book it<'));
+  assert.ok(one.html.includes('>Sam Owner</span>') && one.html.includes('Customer Success, UniteGPS') && one.html.includes('>Book it<'));
   assert.ok(one.html.includes('src="https://zach04102.github.io/survey-tool/brand/unitegps-email.png"'), 'the logo follows PAGE_URL');
   assert.match(one.raw, /multipart\/alternative/);
   assert.ok(one.raw.indexOf('text/plain') < one.raw.indexOf('text/html'), 'plain text comes first');
@@ -1629,8 +1629,8 @@ test('design: the renderer by itself', () => {
   assert.ok(plainSurvey.includes('src="https://example.org/app/brand/unitegps-email.png"'), 'adds the missing slash');
   assert.equal(emailRating(sv([{ ...rating, showIf: { match: 'all', conds: [{ field: 'a', op: 'answered' }] } }])), null);
   // The sign-off block needs {owner} or {sender} alone on the last line.
-  assert.ok(emailHtml(sv([rating]), '{link}\n\nThanks,\n{sender}', vars).includes('>Z<'));
-  assert.ok(!emailHtml(sv([rating]), '{link}\n\nThanks, {owner}', vars).includes('>SO<'));
+  assert.ok(emailHtml(sv([rating]), '{link}\n\nThanks,\n{sender}', vars).includes('>Zach</span>'));
+  assert.ok(!emailHtml(sv([rating]), '{link}\n\nThanks, {owner}', vars).includes('>Sam Owner</span>'));
   assert.equal(emailHtml({ ...sv([rating]), emails: {} }, '{link}', vars), '');
   assert.equal(scoreLink('https://example.org/', '4'), 'https://example.org/?score=4');
   assert.equal(greetTemplate('Hi {name},\nI told {name}', ''), 'Hi there,\nI told {name}', 'only the greeting changes');

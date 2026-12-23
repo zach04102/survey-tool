@@ -450,7 +450,7 @@ export function tidyEmail(text) {
 // Colors are UniteGPS's: blue #006FB9 and green #8AAE2E from the logo.
 
 /** Goes up whenever the look below changes, so an old test email no longer counts. */
-export var EMAIL_DESIGN_VERSION = 1;
+export var EMAIL_DESIGN_VERSION = 2;
 
 /** The design this survey's invites and reminders use, or null for plain text (missing, or anything unknown). */
 export function emailDesign(survey) {
@@ -484,13 +484,6 @@ export function greetTemplate(text, name) {
 
 export function escapeHtml(s) {
   return String(s === undefined || s === null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-/** "Sam Owner" -> "SO". */
-export function initials(name) {
-  var w = String(name || '').trim().split(/\s+/).filter(Boolean);
-  if (!w.length) return '';
-  return (w[0].charAt(0) + (w.length > 1 ? w[w.length - 1].charAt(0) : '')).toUpperCase();
 }
 
 /**
@@ -579,8 +572,7 @@ export function emailHtml(survey, body, vars, opts) {
   var base = String(opts.base || '').trim().replace(/[?#].*$/, '');
   if (base && base.slice(-1) !== '/') base += '/';
   var sign = !signer ? '' : '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 6px;"><tr>' +
-    '<td class="av" width="44" height="44" align="center" valign="middle" bgcolor="#8AAE2E" style="width:44px;height:44px;background-color:#8AAE2E;border-radius:22px;' + FONT + 'font-size:15px;font-weight:700;line-height:44px;mso-line-height-rule:exactly;color:#12202E;"><span class="avt" style="color:#12202E;">' + escapeHtml(initials(signer)) + '</span></td>' +
-    '<td style="padding-left:12px;" valign="middle"><span class="hd" style="' + FONT + 'font-size:16px;line-height:22px;font-weight:700;color:#12202E;">' + escapeHtml(signer) + '</span><br>' +
+    '<td><span class="hd" style="' + FONT + 'font-size:16px;line-height:22px;font-weight:700;color:#12202E;">' + escapeHtml(signer) + '</span><br>' +
     '<span class="mu" style="' + FONT + 'font-size:14px;line-height:20px;color:#4B5B6B;">' + escapeHtml(opts.ownerTitle && last[1] === 'owner' ? opts.ownerTitle + ', UniteGPS' : 'UniteGPS') + '</span></td></tr></table>';
   var org = String(clean.organization || '').trim();
   var pre = preview.join(' ').replace(/\s+/g, ' ').trim().slice(0, 140);

@@ -59,5 +59,4 @@ export function emailRating(survey: Survey | null | undefined): Field | null;
 export function scoreLink(link: string, value: string): string;
 export function greetTemplate(text: string, name: string | undefined): string;
 export function escapeHtml(s: unknown): string;
-export function initials(name: string): string;
 export function emailHtml(survey: Survey, body: string, vars: Record<string, string>, opts?: { base?: string; ownerTitle?: string; note?: string }): string;
