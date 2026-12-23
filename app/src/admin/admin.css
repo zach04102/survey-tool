@@ -147,11 +147,13 @@ table.grid .cell-menu { width: 40px; text-align: right; }
 /* The two columns need 740px beside the 240px sidebar. Below that they stack; minmax(0, ...) lets them shrink to the screen. */
 @media (max-width: 1000px) {
   .editor { height: auto; }
+  .tabs { top: 56px; padding-top: 8px; } /* the page scrolls here, so the tabs stop under the 56px top bar */
   .editor-cols { grid-template-columns: minmax(0, 1fr); }
   .editor-left { overflow: visible; }
   .editor-preview { border-left: 0; border-top: 1px solid var(--border); }
   .preview-frame { max-height: none; }
 }
+@media (max-width: 860px) { .tabs { top: 0; } } /* no top bar here */
 
 .tab-body > .card:first-child { margin-top: 0; }
 

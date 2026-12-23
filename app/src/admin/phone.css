@@ -88,8 +88,7 @@
   .cell-owner .owner-note { flex: 1 1 100%; padding: 2px 0 0 56px; white-space: normal; }
   .table-foot { flex-wrap: wrap; }
 
-  /* Windows: more of the screen, with buttons that are easy to reach */
-  .modal-back { padding: 8px; }
+  /* Windows: buttons that are easy to reach. The 16px edge from ui.css stays: with less, a phone counts a tap outside as a tap on the window. */
   .modal .actions .btn { flex: 1 1 auto; }
   .modal.send-dialog { padding: 0; }
   .modal-head { padding: 8px 8px 8px 16px; }
