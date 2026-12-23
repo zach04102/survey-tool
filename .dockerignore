@@ -1,0 +1,6 @@
+*
+!app
+app/node_modules
+app/dist
+!server
+server/test

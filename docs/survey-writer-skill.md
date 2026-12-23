@@ -1,6 +1,6 @@
 ---
 name: survey-writer
-description: Write a survey for the UniteGPS survey tool (zach04102.github.io/survey-tool) as a JSON block to paste into New survey > "A survey I paste in". Use when asked to draft, create or turn notes into a survey for the survey tool.
+description: Write a survey for the UniteGPS survey tool (survey.cs.unitegps.com) as a JSON block to paste into New survey > "A survey I paste in". Use when asked to draft, create or turn notes into a survey for the survey tool.
 ---
 
 # Writing surveys for the UniteGPS survey tool

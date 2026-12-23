@@ -2,14 +2,15 @@
 
 UniteGPS survey tool: build surveys in the admin side, send each person a private link, and collect answers in a Google Sheet.
 
-- **Survey page:** `https://zach04102.github.io/survey-tool/?d=<token>` (what recipients open)
-- **Admin side:** `https://zach04102.github.io/survey-tool/#/admin` (Google sign-in with an allowed unitegps.com account, or the admin key while `ALLOW_ADMIN_KEY` is TRUE)
+- **Survey page:** `https://survey.cs.unitegps.com/?d=<token>` (what recipients open)
+- **Admin side:** `https://survey.cs.unitegps.com/#/admin` (Google sign-in with an allowed unitegps.com account, or the admin key while `ALLOW_ADMIN_KEY` is TRUE)
 
 ## How it fits together
 
 | Part | Where | What it does |
 | --- | --- | --- |
-| Page + admin (React) | `app/` → GitHub Pages | Survey page and builder. Built and published by `.github/workflows/pages.yml` on every push to `main`. |
+| Page + admin (React) | `app/` → cs-server | Survey page and builder. `server/` hands it out. Put on the server with `bash scripts/deploy.sh`. |
+| Forwarding page | `old-address/` → GitHub Pages | Keeps links to the old address, `https://zach04102.github.io/survey-tool/`, working. Published by `.github/workflows/pages.yml` on every push to `main`. |
 | Backend (Apps Script) | `backend/Code.gs` → pasted into the Sheet's Apps Script | Stores surveys, recipients and responses in the Sheet; sends emails. |
 | Data | Google Sheet "yellow. Transition Sign-ups" | **Surveys** tab (one row per survey, with its definition), **Settings**, and a Recipients + Responses tab per survey. |
 
@@ -22,26 +23,43 @@ Ask Claude for a survey and paste its JSON block into **New survey > Start from:
 ## Changing things
 
 - **A survey's questions, text or emails:** use the admin side. No code changes.
-- **The page or admin side:** edit `app/`, push to `main`. Live in about 2 minutes. A failed build publishes nothing.
+- **The page or admin side:** edit `app/`, commit, then run `bash scripts/deploy.sh` in WSL. **Pushing to `main` doesn't change the live page any more.** See [On the server](#on-the-server).
 - **The backend:** edit `backend/Code.src.gs` (or `core.js`), then `node scripts/build-gs.mjs` and `node --test backend/test/backend.test.mjs`. Paste `backend/Code.gs` into the Apps Script editor, save, then **Deploy > Manage deployments > pencil > Version: New version > Deploy** (keeps the same /exec URL; access must stay *Anyone*). Then run `exportScriptSource` so the Drive copy matches.
 
 ## Local development
 
 ```
-cd app && npm install && npm run dev       # page at http://localhost:5173/survey-tool/
+cd app && npm install && npm run dev       # page at http://localhost:5173/
 node scripts/build-gs.mjs && node --test backend/test/backend.test.mjs
 (cd app && npm ci) && node --test backend/test/import.test.mjs   # pasted surveys; needs the app's packages
-node backend/test/server.mjs 8790          # real Code.gs on an in-memory sheet, for browser tests
+node --test server/test/site.test.mjs      # the small web server
+node backend/test/server.mjs 8790          # real Code.gs on an in-memory sheet, for browser tests. It serves app/dist
+                                           # in a folder, so build with: cd app && BASE=/survey-tool/ npm run build
 ```
 
 The app needs Node 20.19+ or 22.12+ to build (`cd app && npm ci && npx tsc -b && npm run build`); the backend tests run on Node 18 too.
+
+## On the server
+
+The survey page and admin side run on `cs-server` at `https://survey.cs.unitegps.com`, in a container called `survey-tool`. The `cs-server` repo has the server's own runbook. Answers, emails and the Sheet still go through the Apps Script backend, so there are no keys on the server. Run these in WSL, in `~/survey-tool`:
+
+| Job | Command |
+| --- | --- |
+| Deploy the current commit | `bash scripts/deploy.sh` |
+| Undo the last deploy | `bash scripts/rollback.sh` |
+| See its log | `ssh cs-server 'docker logs --tail 100 survey-tool'` |
+| See which version is live | `curl https://survey.cs.unitegps.com/healthz` |
+
+- A deploy refuses if there is uncommitted work, and goes back to the previous version by itself if the new one isn't healthy.
+- The server keeps no record of who opens which link. Don't turn on request logs for this address in Caddy: a survey link is private.
+- **The web address** is also in the Sheet's **Settings** tab (`PAGE_URL`, `ADMIN_URL`), in the Link columns, and in the Google client's authorized origins. `old-address/index.html` forwards to it.
 
 ## Google sign-in for the admin side
 
 The admin side accepts Google sign-in from `ADMIN_DOMAIN` accounts listed in `ADMIN_EMAILS` (Settings tab).
 
 1. In Google Cloud, set the OAuth consent screen to **Internal** and create an OAuth client ID of type **Web application**
-   with authorized JavaScript origins `https://zach04102.github.io` and `http://localhost:5173`. No redirect URI or client secret is needed.
+   with authorized JavaScript origins `https://survey.cs.unitegps.com` and `http://localhost:5173`. No redirect URI or client secret is needed.
 2. Run **Survey tool > Set up** (setupSurveyTool) once to add the new Settings rows, then paste the client ID into `GOOGLE_CLIENT_ID`.
 3. Sign in on the admin page. Once that works, set `ALLOW_ADMIN_KEY` to FALSE.
 
@@ -100,7 +118,7 @@ Some customers shouldn't get check-ins for a while. Put them **on hold**. A hold
 - Turning "Skip customers on hold" off again puts back any Link cell that says ON HOLD and empties that survey's On hold column.
 - Pasted surveys keep `"followHolds": true`. A ready-to-paste check-in is in [docs/example-check-in-survey.md](docs/example-check-in-survey.md).
 
-Not built yet: keeping several answers per customer, results by district, and moving the web address. For a second round of check-ins, make a copy of the survey (**New survey > Start from**) and add the people again. The copy keeps its "Skip customers on hold" setting, and owners and holds carry over by name.
+Not built yet: keeping several answers per customer, and results by district. For a second round of check-ins, make a copy of the survey (**New survey > Start from**) and add the people again. The copy keeps its "Skip customers on hold" setting, and owners and holds carry over by name.
 
 ## Link-open tracking (Invited → Opened → Started → Submitted)
 
@@ -143,7 +161,7 @@ By default invites and reminders are plain text. **Edit survey > Emails > Email 
 - **Score links:** a score button opens the person's own link with `&score=4` added. The page fills that score in and asks them to press Send. **A click alone never saves an answer** and doesn't count as Started, so email security tools that open links can't answer for anyone.
 - Changing the design, a button label, the rating's wording, the Submit button's label or anyone's Title needs a new test email.
 - The setting is `emails.design: { "style": "unitegps", "linkLabel", "bookingLabel" }` in the survey definition; missing means plain text. Pasted and copied surveys keep it.
-- The logo is `app/public/brand/unitegps-email.png`, loaded from `PAGE_URL`.
+- The logo is `app/public/brand/unitegps-email.png`, loaded from `PAGE_URL`. Emails already sent load it from the address they were sent with, so keep `brand/` in the forwarding page too.
 - Designed or not, a greeting like "Hi {name}," reads "Hi there," when the person has no name.
 
 ### CCs (FYI emails)
