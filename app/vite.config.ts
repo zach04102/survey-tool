@@ -1,8 +1,9 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// The site is served from https://zach04102.github.io/survey-tool/. Change BASE for a custom domain ("/").
+// The site is served from the top of its own address, https://survey.cs.unitegps.com/.
+// BASE=/survey-tool/ builds it for a folder instead (backend/test/server.mjs serves it there).
 export default defineConfig({
   plugins: [react()],
-  base: process.env.BASE || '/survey-tool/',
+  base: process.env.BASE || '/',
 });

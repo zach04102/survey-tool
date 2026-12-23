@@ -1,7 +1,7 @@
-# Builds the survey app and publishes it to GitHub Pages on every push to main.
-# One-time setup: repo Settings > Pages > Build and deployment > Source: GitHub Actions.
-# If a build fails, nothing is published and the live site stays on the last good version.
-name: Deploy to GitHub Pages
+# Checks every push to main (page build, server and backend tests), then publishes the small forwarding page in
+# old-address/ to GitHub Pages, so links to https://zach04102.github.io/survey-tool/ still open.
+# The survey app itself runs on cs-server and isn't deployed from here: run bash scripts/deploy.sh in WSL.
+name: Check, and publish the forwarding page
 
 on:
   push:
@@ -37,14 +37,24 @@ jobs:
         working-directory: app
         run: npm run build
 
-      - name: Check the backend still builds and passes its tests
-        run: node scripts/build-gs.mjs && node --test backend/test/backend.test.mjs
+      - name: Check the server and the backend pass their tests
+        run: |
+          node --test server/test/site.test.mjs
+          node scripts/build-gs.mjs && node --test backend/test/backend.test.mjs
+
+      # The same page answers any address under /survey-tool/. The pictures stay for emails that were already sent.
+      - name: Put the forwarding page together
+        run: |
+          mkdir pages
+          cp old-address/index.html pages/index.html
+          cp old-address/index.html pages/404.html
+          cp -r app/public/brand pages/brand
 
       - uses: actions/configure-pages@v5
 
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: app/dist
+          path: pages
 
   deploy:
     needs: build

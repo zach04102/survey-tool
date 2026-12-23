@@ -1,0 +1,18 @@
+# Lives in /srv/apps/survey-tool/ on the server. scripts/deploy.sh puts it there.
+# No ports, on purpose: only Caddy can reach it, over the private "web" network.
+name: survey-tool
+services:
+  survey-tool:
+    image: survey-tool:${APP_VERSION:?set by scripts/deploy.sh}
+    container_name: survey-tool
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    mem_limit: 256m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [web]
+networks:
+  web:
+    external: true
