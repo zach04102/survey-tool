@@ -13,7 +13,7 @@
  *                         | First opened at | Last opened at | Visits | Started at
  *   <survey> Responses  — Submitted at | Updated at | Token | <org label> | one column per question
  * A rating question (1 to 5) is saved as a real number, so AVERAGE and other formulas work on its column.
- *   Owners     — Name | Email | Booking link. Your team, filled in by hand. Shared by every survey.
+ *   Owners     — Name | Email | Booking link | Title (optional). Your team, filled in by hand. Shared by every survey.
  *   Customers  — Customer | Owner | On hold | Hold reason | Held by | Held at. Written by the app; hand edits are obeyed too.
  * Owners and customers: a customer is matched to a Recipients row by its organization name, ignoring capitals and
  * extra spaces, so an owner applies in every survey that lists the customer. An owner is usable only when the
@@ -30,6 +30,10 @@
  * but the Link cells catch up only at the next list save or "Set up / update tabs".
  * Each Recipients tab also gets read-only copies: "Owner (from Customers tab)" in every survey, and
  * "On hold (from Customers tab)" in surveys that follow the hold list (see syncCustomers_).
+ * Designed emails: a survey with emails.design = { style: 'unitegps', linkLabel?, bookingLabel? } sends its invites and
+ * reminders as plain text plus a designed HTML version (emailHtml in core.js). Missing means plain text only. An
+ * owner's Title shows under their name in the sign-off; setup doesn't add that column. Score buttons open the
+ * person's link with &score=1 to 5: the page fills the score in, and a click alone never saves an answer.
  * Link-open tracking (the last four Recipients columns): First opened at is set the first time the link's page
  * loads, Last opened at and Visits on each visit (a new visit = more than 30 minutes after the last one), and
  * Started at on the first answer change. Nothing is recorded for a survey that isn't Open, an invalid link, or

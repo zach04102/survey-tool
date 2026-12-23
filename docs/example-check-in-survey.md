@@ -4,6 +4,8 @@ Before sending, add your team to the **Owners** tab in the Sheet (name, email, b
 
 `"followHolds": true` is the "Skip customers on hold" setting. It belongs on check-ins only: with it, a customer on hold gets no invite, reminder or FYI from this survey.
 
+`"design"` sends the invite and reminder with the UniteGPS design: logo, five score buttons, a booking button and a sign-off. Take that line out for plain-text emails.
+
 ```json
 {
   "title": "Customer check-in",
@@ -31,6 +33,7 @@ Before sending, add your team to the **Owners** tab in the Sheet (name, email, b
     "confirmation": { "enabled": false },
     "notification": { "enabled": true, "to": "zach@unitegps.com", "subject": "Check-in: {organization} ({score})" },
     "lowScore": { "enabled": true, "to": "zach@unitegps.com" },
+    "design": { "style": "unitegps", "bookingLabel": "Book a 15-minute call" },
     "invite": { "subject": "Checking in with {organization}", "body": "Hi {name},\n\nI'd like to check in and see how things are going at {organization}.\n\nCould you answer a few quick questions? It takes less than a minute:\n{link}\n\nYou can also book a 15-minute call with me:\n{booking_link}\n\nOr just reply to this email.\n\nThanks,\n{owner}" },
     "reminder": { "subject": "Checking in with {organization}", "body": "Hi {name},\n\nI wanted to follow up on my last email. Could you take a minute to tell us how things are going?\n{link}\n\nIf it's easier to talk, book a 15-minute call with me:\n{booking_link}\n\nThanks,\n{owner}" }
   }

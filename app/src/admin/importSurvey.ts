@@ -3,7 +3,7 @@
  * Forgiving about shape: code fences, missing settings, options written as plain strings.
  * Strict about the things that would break the form: question ids, types, choices, rules.
  */
-import type { Field, FieldType, Option, OutreachEmail, Rule, Section, Survey, Variants } from '../survey/types';
+import type { EmailSettings, Field, FieldType, Option, OutreachEmail, Rule, Section, Survey, Variants } from '../survey/types';
 import { fieldChoices } from '../survey/core.js';
 import { blankSurvey } from './templates';
 
@@ -77,6 +77,18 @@ function outreach(emails: Record<string, unknown>, kind: 'invite' | 'reminder'):
   const e = o as Record<string, unknown>;
   const mail = { subject: str(e.subject), body: str(e.body) };
   return mail.subject.trim() || mail.body.trim() ? { [kind]: mail } : {};
+}
+
+/** The email design with its two button labels. Missing means plain text; a design this app doesn't have is a listed problem. */
+function design(raw: unknown, problems: string[]): Pick<EmailSettings, 'design'> {
+  if (raw === undefined || raw === null) return {};
+  const d = (typeof raw === 'object' ? raw : { style: raw }) as Record<string, unknown>;
+  if (d.style !== 'unitegps' || typeof raw !== 'object') {
+    problems.push(`The email design "${str(d.style)}" isn't one this tool has. Use "design": { "style": "unitegps" }, or leave design out for plain text.`);
+    return {};
+  }
+  const linkLabel = str(d.linkLabel).trim(), bookingLabel = str(d.bookingLabel).trim();
+  return { design: { style: 'unitegps', ...(linkLabel ? { linkLabel } : {}), ...(bookingLabel ? { bookingLabel } : {}) } };
 }
 
 /** Pasted text -> a draft survey with the given id. Throws ImportError listing every problem found. */
@@ -206,6 +218,7 @@ export function importSurvey(text: string, id: string, titleOverride: string): S
       },
       ...outreach(re, 'invite'),
       ...outreach(re, 'reminder'),
+      ...design(re.design, problems),
       // The low-score alert setting is kept when the pasted survey has one. Missing means on.
       ...(re.lowScore && typeof re.lowScore === 'object'
         ? { lowScore: { enabled: (re.lowScore as Record<string, unknown>).enabled !== false, to: str((re.lowScore as Record<string, unknown>).to) } } : {}),

@@ -69,7 +69,7 @@ Each customer can have an **owner**: the teammate responsible for it. Two tabs i
 
 | Tab | Columns | Who fills it in |
 | --- | --- | --- |
-| **Owners** | Name, Email, Booking link | You, by hand in the Sheet. One row per teammate. |
+| **Owners** | Name, Email, Booking link, and optionally Title | You, by hand in the Sheet. One row per teammate. |
 | **Customers** | Customer, Owner, On hold, Hold reason, Held by, Held at | The app. Hand edits are obeyed too. |
 
 - A customer is matched to a Recipients row by its organization name, ignoring capitals and extra spaces. So an owner applies in every survey that lists that customer.
@@ -133,6 +133,18 @@ Safety checks, all enforced by the backend:
 - Each person gets one invite, ever, and a reminder at most every 3 days; people who answered are skipped.
 - One send is capped at `MAX_PER_SEND` (default 50). Sends are never retried automatically.
 - Every email is logged in the **Send log** tab.
+
+### Designed emails
+
+By default invites and reminders are plain text. **Edit survey > Emails > Email design** can switch a survey to the **UniteGPS design**: logo, score buttons, a booking button and a sign-off. You still write plain text, and every email also carries the plain-text copy. FYIs, confirmation emails, "To your team" emails and low-score alerts stay plain text.
+
+- `{link}` on a line of its own becomes the five score buttons, using the first rating question with no show-if rule on it or its section. Without one, it becomes a single button ("Open the survey" unless you change it). `{booking_link}` on a line of its own becomes the booking button ("Book a call" unless you change it). Inside a sentence, or used a second time, either one is a text link.
+- `{owner}` or `{sender}` alone on the last line becomes the sign-off. To show a job title under an owner's name, type `Title` in the first empty cell of row 1 of the **Owners** tab and a title for each person, like Customer Success. Without it the sign-off says UniteGPS. Set up doesn't add this column.
+- **Score links:** a score button opens the person's own link with `&score=4` added. The page fills that score in and asks them to press Send. **A click alone never saves an answer** and doesn't count as Started, so email security tools that open links can't answer for anyone.
+- Changing the design, a button label, the rating's wording, the Submit button's label or anyone's Title needs a new test email.
+- The setting is `emails.design: { "style": "unitegps", "linkLabel", "bookingLabel" }` in the survey definition; missing means plain text. Pasted and copied surveys keep it.
+- The logo is `app/public/brand/unitegps-email.png`, loaded from `PAGE_URL`.
+- Designed or not, a greeting like "Hi {name}," reads "Hi there," when the person has no name.
 
 ### CCs (FYI emails)
 

@@ -1,5 +1,5 @@
-// Checks pasted surveys (app/src/admin/importSurvey.ts) from Node. It builds that one file with the app's own
-// Vite, so the app's packages must be installed first. Run from the repo root:
+// Checks pasted surveys (app/src/admin/importSurvey.ts) and the send window's fingerprint (sendSig.ts) from Node.
+// It builds just those files with the app's own Vite, so the app's packages must be installed first. Run from the repo root:
 //   (cd app && npm ci) && node --test backend/test/import.test.mjs
 // Kept apart from backend.test.mjs on purpose: the deploy workflows run that file without installing the app.
 import test from 'node:test';
@@ -12,8 +12,13 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const app = fileURLToPath(new URL('../../app/', import.meta.url));
 const out = mkdtempSync(join(tmpdir(), 'import-survey-'));
-execFileSync('npx', ['vite', 'build', '--ssr', 'src/admin/importSurvey.ts', '--outDir', out, '--logLevel', 'error'], { cwd: app, stdio: 'inherit' });
-const { importSurvey, ImportError } = await import(pathToFileURL(join(out, 'importSurvey.js')).href);
+const build = async (name) => {
+  execFileSync('npx', ['vite', 'build', '--ssr', `src/admin/${name}.ts`, '--outDir', join(out, name), '--logLevel', 'error'], { cwd: app, stdio: 'inherit' });
+  return import(pathToFileURL(join(out, name, name + '.js')).href);
+};
+const { importSurvey, ImportError } = await build('importSurvey');
+const { sendSig } = await build('sendSig');
+const { copySurvey } = await build('templates');
 test.after(() => rmSync(out, { recursive: true, force: true }));
 
 const base = () => ({
@@ -127,4 +132,44 @@ test('the example check-in (docs/example-check-in-survey.md) comes in whole', ()
     const body = s.emails[kind].body;
     assert.ok(body.includes('{link}') && body.includes('{booking_link}') && body.endsWith('Thanks,\n{owner}'), kind);
   }
+});
+
+test('the email design is kept with its labels, and an unknown one is a listed problem', () => {
+  const doc = readFileSync(new URL('../../docs/example-check-in-survey.md', import.meta.url), 'utf8');
+  const s = importSurvey(doc, 'x', '');
+  assert.deepEqual(s.emails.design, { style: 'unitegps', bookingLabel: 'Book a 15-minute call' });
+  assert.deepEqual(copySurvey(s, 'y', 'Y').emails.design, s.emails.design, 'a copy keeps it');
+  assert.equal('design' in importSurvey(JSON.stringify(base()), 'x', '').emails, false);
+  const both = base(); both.emails.design = { style: 'unitegps', linkLabel: ' Start ', bookingLabel: '', color: 'red' };
+  assert.deepEqual(importSurvey(JSON.stringify(both), 'x', '').emails.design, { style: 'unitegps', linkLabel: 'Start' });
+  for (const bad of [{ style: 'yellow' }, {}, 'unitegps', true]) {
+    const b = base(); b.emails.design = bad;
+    const p = problems(b);
+    assert.equal(p.length, 1, JSON.stringify(bad));
+    assert.match(p[0], /email design/);
+  }
+});
+
+test('send window: a design change needs a new test; a plain-text survey ignores all of it', () => {
+  const owners = [{ name: 'Sam Owner', email: 'owner@unitegps.com', ok: true, bookingLink: '', note: '', title: 'Customer Success' }];
+  const sig = (survey, over = {}) => sendSig({ survey, kind: 'invite', from: 'owner@unitegps.com', fromName: 'Sam', replyTo: '', toOwners: false, owners, ...over });
+  const make = (design) => { const s = { ...importSurvey(JSON.stringify(base()), 'x', ''), submitLabel: 'Send' }; if (design) s.emails.design = { style: 'unitegps' }; return s; };
+  const changes = {
+    label: (s) => { s.sections[0].fields[0].label = 'New wording?'; },
+    minLabel: (s) => { s.sections[0].fields[0].minLabel = 'Bad'; },
+    maxLabel: (s) => { s.sections[0].fields[0].maxLabel = 'Good'; },
+    submitLabel: (s) => { s.submitLabel = 'Finish'; },
+  };
+  const retitled = { owners: [{ ...owners[0], title: 'Support' }] };
+  const designed = sig(make(true)), plain = sig(make(false));
+  assert.notEqual(designed, plain);
+  for (const [name, change] of Object.entries(changes)) {
+    const d = make(true); change(d); assert.notEqual(sig(d), designed, name);
+    const p = make(false); change(p); assert.equal(sig(p), plain, name + ' in plain text');
+  }
+  for (const key of ['linkLabel', 'bookingLabel']) { const d = make(true); d.emails.design[key] = 'Go'; assert.notEqual(sig(d), designed, key); }
+  assert.notEqual(sig(make(true), retitled), designed, 'title');
+  assert.equal(sig(make(false), retitled), plain, 'title in plain text');
+  // FYIs are never designed.
+  assert.equal(sig(make(true), { kind: 'fyi' }), sig(make(false), { kind: 'fyi' }));
 });

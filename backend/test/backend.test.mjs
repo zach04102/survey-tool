@@ -1636,3 +1636,23 @@ test('design: the renderer by itself', () => {
   assert.equal(greetTemplate('Hi {name},\nI told {name}', ''), 'Hi there,\nI told {name}', 'only the greeting changes');
   assert.equal(greetTemplate('Hi {name},', 'Jo'), 'Hi {name},');
 });
+
+test('plain text: the raw message is byte for byte what it was before designed emails', () => {
+  const { gs } = setup();
+  // How gmailSend_ put a message together before the design was added, kept here as the reference.
+  const before = (m) => {
+    const b64 = (t) => Buffer.from(t, 'utf8').toString('base64');
+    const enc = (t) => '=?UTF-8?B?' + b64(t) + '?=';
+    const head = ['From: ' + (m.name ? enc(m.name) + ' <' + m.from + '>' : m.from), 'To: ' + m.to];
+    if (m.replyTo) head.push('Reply-To: ' + m.replyTo);
+    head.push('Subject: ' + enc(String(m.subject).replace(/[\r\n]+/g, ' ')), 'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64');
+    return head.join('\r\n') + '\r\n\r\n' + b64(m.body).replace(/(.{76})/g, '$1\r\n');
+  };
+  const m = { from: 'owner@unitegps.com', name: 'Sam Owner', replyTo: 'owner@unitegps.com', to: 'jo@example.org', subject: 'Checking in: café\nround 2', body: 'Hi Jo,\n\nHow’s it going?\n\nThanks,\nSam' };
+  // 57 characters fill exactly one line of base64.
+  for (const x of [m, { ...m, name: '', replyTo: '' }, { ...m, body: 'x'.repeat(57) }, { ...m, body: 'long ✓ '.repeat(80) }, { ...m, html: '' }, { ...m, html: undefined }]) {
+    gs.ctx.gmailSend_(x);
+    assert.equal(gs.gmail.at(-1).raw, before(x));
+  }
+});

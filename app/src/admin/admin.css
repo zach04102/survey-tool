@@ -220,6 +220,14 @@ table.grid td input.bad { border-color: var(--error); }
 .email-preview > div { display: flex; gap: 8px; padding: 2px 0; }
 .email-preview > div > span { width: 64px; flex: none; color: var(--text-muted); }
 .email-preview pre { white-space: pre-wrap; font: 400 14px/20px var(--font); margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+.modal.send-dialog.designed { width: min(720px, 100%); }
+.email-preview.plain-copy pre { margin: 0; padding: 0; border: 0; }
+/* A designed email. The box scrolls sideways when it's narrower than the email, so the page never does. */
+.mail-frame { margin-top: 12px; min-width: 0; }
+.mail-frame-box { width: 0; min-width: 100%; margin-top: 8px; border: 1px solid var(--border); border-radius: var(--radius); overflow-x: auto; }
+.mail-frame iframe { display: block; border: 0; margin: 0 auto; }
+.mail-frame iframe.computer { width: 100%; min-width: 640px; }
+.mail-frame iframe.phone { width: 375px; }
 .send-list { list-style: none; margin: 4px 0; padding: 0; max-height: 180px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
 .send-list li { padding: 6px 10px; border-top: 1px solid var(--border); }
 .send-list li:first-child { border-top: 0; }
