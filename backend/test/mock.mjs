@@ -97,11 +97,15 @@ export function load(ss) {
         Settings: { SendAs: { list: () => ({ sendAs }) } },
         Messages: { send: ({ raw }) => {
           const text = Buffer.from(raw, 'base64url').toString('utf8');
-          const [head, b64] = text.split('\r\n\r\n');
+          const cut = text.indexOf('\r\n\r\n'), head = text.slice(0, cut), rest = text.slice(cut + 4);
+          const bd = (head.match(/boundary="([^"]+)"/) || [])[1];
+          const parts = bd ? rest.split('--' + bd).slice(1, -1).map((p) => p.trim().split('\r\n\r\n')) : [];
+          const un64 = (x) => Buffer.from(x.replace(/\s/g, ''), 'base64').toString('utf8');
+          const pick = (t) => { const p = parts.find((x) => x[0].includes(t)); return p && un64(p[1]); };
           const h = {};
           head.split('\r\n').forEach((l) => { const i = l.indexOf(': '); h[l.slice(0, i).toLowerCase()] = l.slice(i + 2); });
           const dec = (v) => v.replace(/=\?UTF-8\?B\?([^?]*)\?=/g, (_, b) => Buffer.from(b, 'base64').toString('utf8'));
-          const msg = { from: dec(h.from), to: h.to, replyTo: h['reply-to'], subject: dec(h.subject), body: Buffer.from(b64.replace(/\s/g, ''), 'base64').toString('utf8') };
+          const msg = { from: dec(h.from), to: h.to, replyTo: h['reply-to'], subject: dec(h.subject), body: bd ? pick('text/plain') : un64(rest), ...(bd ? { html: pick('text/html') } : {}), raw: text };
           if (gmailFail.has(msg.to)) throw new Error('Gmail refused');
           gmail.push(msg);
           return { id: 'm' + gmail.length };

@@ -1565,3 +1565,94 @@ test('holds: a copied survey keeps the setting', () => {
   assert.equal(admin('save', { survey: copy }).ok, true);
   assert.equal(admin('get', { id: 'check-in-round-2' }).survey.followHolds, true);
 });
+
+/* ---------- Designed emails ---------- */
+
+test('design: sent as plain text plus HTML, with each row\'s own link, and everything escaped', () => {
+  const t = ownerSetup({ emails: { ...checkIn().emails, invite: INVITE, reminder: REMINDER, design: { style: 'unitegps', bookingLabel: 'Book it' } } });
+  const { ss, gs, g, sender, rows, save } = t;
+  ss.getSheetByName('Owners').set(1, 4, 'Title');
+  ss.getSheetByName('Owners').set(2, 4, 'Customer Success');
+  rows.forEach((r) => { r.owner = 'Sam Owner'; });
+  rows[0].name = ''; rows[1].name = '<b>Bo</b> & "Co"';
+  const saved = save(rows).rows;
+  const body = { id: 'check-in', kind: 'invite', ...sender, replyOwners: true };
+  assert.equal(g('sendTest', body).ok, true);
+  const testMail = gs.gmail.at(-1);
+  assert.match(testMail.body, /^\(Test: /);
+  assert.match(testMail.html, /Test: this is what/);
+  assert.equal((testMail.html.match(/preview=1&amp;score=[1-5]"/g) || []).length, 5, 'the test email\'s buttons are previews');
+  const r = g('send', { ...body, tokens: saved.map((x) => x.token), confirm: 4 });
+  assert.equal(r.sent, 4, r.message);
+  const mails = gs.gmail.slice(-4);
+  mails.forEach((m, i) => {
+    for (const n of [1, 2, 3, 4, 5]) assert.ok(m.html.includes(`?d=${saved[i].token}&amp;score=${n}"`));
+    assert.ok(m.body.includes(saved[i].link), 'the plain version keeps the full link');
+    assert.ok(!m.html.includes('preview=1') && !/\{link\}|\{booking_link\}|\uE000|\uE001|undefined|null/.test(m.html));
+    assert.ok(m.raw.split('\r\n').every((l) => l.length <= 998));
+  });
+  const [one, two] = mails;
+  assert.ok(one.body.startsWith('Hi there,\n') && one.html.includes('>Hi there,<'));
+  assert.ok(two.html.includes('Hi &lt;b&gt;Bo&lt;/b&gt; &amp; &quot;Co&quot;,') && !two.html.includes('<b>Bo'));
+  assert.ok(one.html.includes('Customer Success, UniteGPS') && one.html.includes('>SO<') && one.html.includes('>Book it<'));
+  assert.ok(one.html.includes('src="https://zach04102.github.io/survey-tool/brand/unitegps-email.png"'), 'the logo follows PAGE_URL');
+  assert.match(one.raw, /multipart\/alternative/);
+  assert.ok(one.raw.indexOf('text/plain') < one.raw.indexOf('text/html'), 'plain text comes first');
+});
+
+test('design: a survey without it sends plain text only, with the same fingerprint as before', () => {
+  const t = ownerSetup({ emails: { ...checkIn().emails, invite: INVITE, design: { style: 'unitegps' } } });
+  const def = JSON.parse(JSON.stringify(t.gs.ctx.requireSurvey_('check-in').def));
+  const sig = (d) => t.gs.ctx.designSig_(d, 'invite');
+  const first = sig(def);
+  def.emails.design.linkLabel = 'Go'; assert.notEqual(sig(def), first);
+  assert.equal(t.gs.ctx.designSig_(def, 'fyi'), '');
+  delete def.emails.design; assert.equal(sig(def), '');
+  const p = ownerSetup({ emails: { ...checkIn().emails, invite: INVITE } });
+  p.rows[0].owner = 'Sam Owner'; p.save(p.rows);
+  assert.equal(p.g('sendTest', { id: 'check-in', kind: 'invite', ...p.sender }).ok, true);
+  assert.equal(p.gs.gmail.at(-1).html, undefined);
+  assert.match(p.gs.gmail.at(-1).raw, /Content-Type: text\/plain; charset=UTF-8/);
+  assert.doesNotMatch(p.gs.gmail.at(-1).raw, /multipart/);
+});
+
+test('design: the renderer by itself', () => {
+  const { gs } = setup();
+  const { emailHtml, emailRating, greetTemplate, scoreLink } = gs.ctx;
+  const sv = (fields, over = {}) => ({ title: 'T', submitLabel: 'Send', sections: [{ fields }], emails: { design: { style: 'unitegps' } }, ...over });
+  const vars = { name: 'Jo', organization: 'Sample District', link: 'https://example.org/?d=abc', booking_link: 'https://example.org/book', owner: 'Sam Owner', sender: 'Zach' };
+  const rating = { id: 'score', type: 'rating', label: 'How happy?' };
+  // No rating anyone can see right away: one button. A second {link}, or one inside a sentence: a text link.
+  const plainSurvey = emailHtml(sv([{ id: 'a', type: 'text', label: 'A' }]), 'Hi {name},\n\n{link}\n\nOr use {link}.', vars, { base: 'https://example.org/app' });
+  assert.equal((plainSurvey.match(/Open the survey/g) || []).length, 2);
+  assert.ok(!plainSurvey.includes('score='));
+  assert.ok(plainSurvey.includes('src="https://example.org/app/brand/unitegps-email.png"'), 'adds the missing slash');
+  assert.equal(emailRating(sv([{ ...rating, showIf: { match: 'all', conds: [{ field: 'a', op: 'answered' }] } }])), null);
+  // The sign-off block needs {owner} or {sender} alone on the last line.
+  assert.ok(emailHtml(sv([rating]), '{link}\n\nThanks,\n{sender}', vars).includes('>Z<'));
+  assert.ok(!emailHtml(sv([rating]), '{link}\n\nThanks, {owner}', vars).includes('>SO<'));
+  assert.equal(emailHtml({ ...sv([rating]), emails: {} }, '{link}', vars), '');
+  assert.equal(scoreLink('https://example.org/', '4'), 'https://example.org/?score=4');
+  assert.equal(greetTemplate('Hi {name},\nI told {name}', ''), 'Hi there,\nI told {name}', 'only the greeting changes');
+  assert.equal(greetTemplate('Hi {name},', 'Jo'), 'Hi {name},');
+});
+
+test('plain text: the raw message is byte for byte what it was before designed emails', () => {
+  const { gs } = setup();
+  // How gmailSend_ put a message together before the design was added, kept here as the reference.
+  const before = (m) => {
+    const b64 = (t) => Buffer.from(t, 'utf8').toString('base64');
+    const enc = (t) => '=?UTF-8?B?' + b64(t) + '?=';
+    const head = ['From: ' + (m.name ? enc(m.name) + ' <' + m.from + '>' : m.from), 'To: ' + m.to];
+    if (m.replyTo) head.push('Reply-To: ' + m.replyTo);
+    head.push('Subject: ' + enc(String(m.subject).replace(/[\r\n]+/g, ' ')), 'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64');
+    return head.join('\r\n') + '\r\n\r\n' + b64(m.body).replace(/(.{76})/g, '$1\r\n');
+  };
+  const m = { from: 'owner@unitegps.com', name: 'Sam Owner', replyTo: 'owner@unitegps.com', to: 'jo@example.org', subject: 'Checking in: café\nround 2', body: 'Hi Jo,\n\nHow’s it going?\n\nThanks,\nSam' };
+  // 57 characters fill exactly one line of base64.
+  for (const x of [m, { ...m, name: '', replyTo: '' }, { ...m, body: 'x'.repeat(57) }, { ...m, body: 'long ✓ '.repeat(80) }, { ...m, html: '' }, { ...m, html: undefined }]) {
+    gs.ctx.gmailSend_(x);
+    assert.equal(gs.gmail.at(-1).raw, before(x));
+  }
+});

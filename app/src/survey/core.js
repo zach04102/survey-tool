@@ -444,3 +444,169 @@ export function ccVars(list, person) {
 export function tidyEmail(text) {
   return String(text || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
+
+// ---------- Designed emails ----------
+// The same text the admin writes, sent as HTML next to the plain-text version. No HTML is ever typed by anyone.
+// Colors are UniteGPS's: blue #006FB9 and green #8AAE2E from the logo.
+
+/** Goes up whenever the look below changes, so an old test email no longer counts. */
+export var EMAIL_DESIGN_VERSION = 1;
+
+/** The design this survey's invites and reminders use, or null for plain text (missing, or anything unknown). */
+export function emailDesign(survey) {
+  var d = survey && survey.emails && survey.emails.design;
+  if (!d || d.style !== 'unitegps') return null;
+  return { style: 'unitegps', linkLabel: String(d.linkLabel || '').trim() || 'Open the survey', bookingLabel: String(d.bookingLabel || '').trim() || 'Book a call' };
+}
+
+/** The rating an email can ask: the first one with no show-if rule on it or its section. */
+export function emailRating(survey) {
+  var free = function (x) { return !(x.showIf && x.showIf.conds && x.showIf.conds.length); };
+  var secs = (survey && survey.sections) || [];
+  for (var i = 0; i < secs.length; i++) {
+    if (!free(secs[i])) continue;
+    var fs = secs[i].fields || [];
+    for (var j = 0; j < fs.length; j++) if (fs[j].type === 'rating' && free(fs[j])) return fs[j];
+  }
+  return null;
+}
+
+/** A person's link with a score picked. The page fills it in; nothing is saved until they press Send. */
+export function scoreLink(link, value) {
+  return link + (link.indexOf('?') === -1 ? '?' : '&') + 'score=' + value;
+}
+
+/** "Hi {name}," with no name becomes "Hi there,". Only a greeting at the start of a line changes. */
+export function greetTemplate(text, name) {
+  if (String(name || '').trim()) return String(text || '');
+  return String(text || '').replace(/(^|\n)([ \t]*(?:Hi|Hello|Hey|Dear|Good morning|Good afternoon)) \{name\}/g, '$1$2 there');
+}
+
+export function escapeHtml(s) {
+  return String(s === undefined || s === null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/** "Sam Owner" -> "SO". */
+export function initials(name) {
+  var w = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!w.length) return '';
+  return (w[0].charAt(0) + (w.length > 1 ? w[w.length - 1].charAt(0) : '')).toUpperCase();
+}
+
+/**
+ * One designed email, or '' when the survey sends plain text. `body` is the template with {placeholders}, `vars` the same values the plain version gets
+ * (vars.link and vars.booking_link are the real addresses).
+ * opts: { base: PAGE_URL, ownerTitle, note } - note is the line above a test email.
+ *
+ * - {link} on a line of its own: the score buttons when the survey has a rating (see emailRating), otherwise a button.
+ * - {booking_link} on a line of its own: a button. Either one inside a sentence, or used again: a text link.
+ * - {owner} or {sender} as the very last line: the sign-off.
+ */
+export function emailHtml(survey, body, vars, opts) {
+  opts = opts || {};
+  var design = emailDesign(survey);
+  if (!design) return '';
+  var FONT = "font-family:'Segoe UI',Helvetica,Arial,sans-serif;";
+  var LINK = '\uE000', BOOK = '\uE001';
+  var clean = {};
+  Object.keys(vars || {}).forEach(function (k) { clean[k] = String(vars[k] === undefined || vars[k] === null ? '' : vars[k]).replace(/[\uE000\uE001]/g, ''); });
+  var link = clean.link || '', book = clean.booking_link || '';
+  clean.link = link ? LINK : ''; clean.booking_link = book ? BOOK : '';
+  var tpl = String(body || '').replace(/\r\n?/g, '\n').replace(/[\uE000\uE001]/g, '');
+  var text = tidyEmail(fillTemplate(tpl, survey, {}, clean));
+
+  // The sign-off: the last line, when the template ends with {owner} or {sender} alone on it.
+  var signer = '', last = /(?:^|\n)[ \t]*\{(owner|sender)\}\s*$/.exec(tpl);
+  if (last && String(clean[last[1]]).trim()) {
+    signer = String(clean[last[1]]).trim();
+    text = text.slice(0, text.length - signer.length).replace(/\s+$/, '');
+  }
+
+  var a = function (href, label) { return '<a href="' + escapeHtml(href) + '" target="_blank" class="lk" style="color:#006FB9;text-decoration:underline;">' + escapeHtml(label) + '</a>'; };
+  var inline = function (line) {
+    var parts = String(line).split(/(https?:\/\/[^\s<>"]+)/), out = '';
+    parts.forEach(function (p, i) {
+      if (i % 2) { var tail = /[.,;:!?)]*$/.exec(p)[0]; var u = p.slice(0, p.length - tail.length); out += a(u, u) + escapeHtml(tail); }
+      else out += escapeHtml(p).split(LINK).join(a(link, design.linkLabel)).split(BOOK).join(a(book, design.bookingLabel));
+    });
+    return out;
+  };
+  var P = FONT + 'font-size:16px;line-height:26px;color:#1F2A37;';
+  var para = function (lines) { return '<p class="tx" style="margin:0 0 18px;' + P + '">' + lines.map(inline).join('<br>') + '</p>'; };
+
+  var rating = emailRating(survey), usedLink = false, usedBook = false;
+  var button = function (href, label, solid) {
+    var bg = solid ? '#006FB9' : '#FFFFFF', fg = solid ? '#FFFFFF' : '#006FB9';
+    return '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 22px;"><tr>' +
+      '<td class="' + (solid ? 'bs' : 'bo') + '" align="center" bgcolor="' + bg + '" style="background-color:' + bg + ';border:2px solid #006FB9;border-radius:8px;">' +
+      '<a href="' + escapeHtml(href) + '" target="_blank" style="display:block;padding:0 22px;' + FONT + 'font-size:15px;font-weight:600;line-height:42px;mso-line-height-rule:exactly;color:' + fg + ';text-decoration:none;">' +
+      '<span class="' + (solid ? 'bst' : 'bot') + '" style="color:' + fg + ';">' + escapeHtml(label) + '</span></a></td></tr></table>';
+  };
+  var scores = function () {
+    var cells = RATING_VALUES.map(function (v, i) {
+      var say = v + ' out of 5' + (v === '1' && rating.minLabel ? ', ' + rating.minLabel : v === '5' && rating.maxLabel ? ', ' + rating.maxLabel : '');
+      return (i ? '<td width="8" style="width:8px;font-size:0;line-height:0;">&nbsp;</td>' : '') +
+        '<td class="bs" width="19%" align="center" bgcolor="#006FB9" style="width:19%;background-color:#006FB9;border-radius:8px;">' +
+        '<a href="' + escapeHtml(scoreLink(link, v)) + '" target="_blank" aria-label="' + escapeHtml(say) + '" title="' + escapeHtml(say) + '" style="display:block;' + FONT + 'font-size:20px;font-weight:700;line-height:52px;mso-line-height-rule:exactly;color:#FFFFFF;text-decoration:none;">' +
+        '<span class="bst" style="color:#FFFFFF;">' + v + '</span></a></td>';
+    }).join('');
+    var small = FONT + 'font-size:13px;line-height:18px;color:#4B5B6B;';
+    return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;margin:4px 0 24px;"><tr>' +
+      '<td class="pn" bgcolor="#EEF5FA" style="background-color:#EEF5FA;border-radius:12px;padding:22px 22px 18px;">' +
+      '<p class="hd" style="margin:0 0 16px;' + FONT + 'font-size:19px;line-height:26px;font-weight:700;color:#12202E;">' + escapeHtml(fillTemplate(rating.label, survey, {}, clean)) + '</p>' +
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;table-layout:fixed;"><tr>' + cells + '</tr></table>' +
+      (rating.minLabel || rating.maxLabel ? '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;"><tr>' +
+        '<td class="mu" align="left" style="padding-top:8px;' + small + '">' + escapeHtml(rating.minLabel) + '</td>' +
+        '<td class="mu" align="right" style="padding-top:8px;' + small + '">' + escapeHtml(rating.maxLabel) + '</td></tr></table>' : '') +
+      '<p class="mu" style="margin:14px 0 0;' + small + '">Pick a score, then press ' + escapeHtml(survey.submitLabel || 'Submit') + ' on the page that opens.</p>' +
+      '</td></tr></table>';
+  };
+
+  var html = [], preview = [];
+  text.split(/\n{2,}/).forEach(function (block, n) {
+    var run = [];
+    var flush = function () { if (run.length) html.push(para(run)); run = []; };
+    block.split('\n').forEach(function (line) {
+      var t = line.trim();
+      if (t === LINK && !usedLink) { flush(); usedLink = true; html.push(rating ? scores() : button(link, design.linkLabel, true)); return; }
+      if (t === BOOK && !usedBook) { flush(); usedBook = true; html.push(button(book, design.bookingLabel, false)); return; }
+      run.push(line);
+      if (n) preview.push(t.split(LINK).join('').split(BOOK).join(''));
+    });
+    flush();
+  });
+
+  var base = String(opts.base || '').trim().replace(/[?#].*$/, '');
+  if (base && base.slice(-1) !== '/') base += '/';
+  var sign = !signer ? '' : '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 6px;"><tr>' +
+    '<td class="av" width="44" height="44" align="center" valign="middle" bgcolor="#8AAE2E" style="width:44px;height:44px;background-color:#8AAE2E;border-radius:22px;' + FONT + 'font-size:15px;font-weight:700;line-height:44px;mso-line-height-rule:exactly;color:#12202E;"><span class="avt" style="color:#12202E;">' + escapeHtml(initials(signer)) + '</span></td>' +
+    '<td style="padding-left:12px;" valign="middle"><span class="hd" style="' + FONT + 'font-size:16px;line-height:22px;font-weight:700;color:#12202E;">' + escapeHtml(signer) + '</span><br>' +
+    '<span class="mu" style="' + FONT + 'font-size:14px;line-height:20px;color:#4B5B6B;">' + escapeHtml(opts.ownerTitle && last[1] === 'owner' ? opts.ownerTitle + ', UniteGPS' : 'UniteGPS') + '</span></td></tr></table>';
+  var org = String(clean.organization || '').trim();
+  var pre = preview.join(' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+
+  return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><meta name="x-apple-disable-message-reformatting">' +
+    '<title>' + escapeHtml(survey.title) + '</title><style>:root{color-scheme:light dark;supported-color-schemes:light dark}' +
+    '@media only screen and (max-width:620px){.pg{padding:0!important}.b1,.b2{border-radius:0!important}.cd{border-radius:0!important;border-left:0!important;border-right:0!important}.px{padding-left:20px!important;padding-right:20px!important}.ph{padding-left:12px!important}.pn{padding-left:16px!important;padding-right:16px!important}}' +
+    '@media (prefers-color-scheme:dark){.pg{background-color:#0F1720!important}.cd{background-color:#18232F!important;border-color:#2C3B4A!important}.tx,.hd{color:#EEF3F8!important}.mu{color:#B4C1CE!important}.lk{color:#7CC0F2!important}' +
+    '.pn{background-color:#213040!important}.bo{background-color:#18232F!important;border-color:#7CC0F2!important}.bot{color:#7CC0F2!important}.nt{background-color:#3A2E10!important}.ntt{color:#FFE3A3!important}}</style></head>' +
+    '<body class="pg" style="margin:0;padding:0;background-color:#EDF1F5;">' +
+    (pre ? '<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">' + escapeHtml(pre) + '</div>' : '') +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;"><tr><td class="pg" align="center" bgcolor="#EDF1F5" style="background-color:#EDF1F5;padding:28px 12px;">' +
+    '<!--[if mso]><table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;margin:0 auto;text-align:left;">' +
+    (opts.note ? '<tr><td class="nt px" bgcolor="#FFF4D6" style="background-color:#FFF4D6;padding:10px 32px;"><span class="ntt" style="' + FONT + 'font-size:13px;line-height:19px;color:#5C4300;">' + escapeHtml(opts.note) + '</span></td></tr><tr><td height="12" style="height:12px;font-size:0;line-height:0;">&nbsp;</td></tr>' : '') +
+    '<tr><td class="cd" bgcolor="#FFFFFF" style="background-color:#FFFFFF;border:1px solid #DCE4EB;border-radius:14px;">' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;">' +
+    '<tr><td style="padding:0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;"><tr>' +
+    '<td class="b1" width="70%" height="6" bgcolor="#006FB9" style="width:70%;height:6px;font-size:0;line-height:0;background-color:#006FB9;border-radius:13px 0 0 0;">&nbsp;</td>' +
+    '<td class="b2" width="30%" height="6" bgcolor="#8AAE2E" style="width:30%;height:6px;font-size:0;line-height:0;background-color:#8AAE2E;border-radius:0 13px 0 0;">&nbsp;</td></tr></table></td></tr>' +
+    '<tr><td class="ph" style="padding:22px 32px 16px 24px;">' +
+    (base ? '<img src="' + escapeHtml(base) + 'brand/unitegps-email.png" width="172" height="56" alt="UniteGPS" style="display:block;width:172px;height:56px;border:0;' + FONT + 'font-size:22px;font-weight:700;line-height:56px;color:#006FB9;">'
+      : '<span style="' + FONT + 'font-size:22px;font-weight:700;color:#006FB9;">UniteGPS</span>') + '</td></tr>' +
+    '<tr><td class="px" style="padding:0 32px 26px;">' + html.join('') + sign + '</td></tr></table></td></tr>' +
+    '<tr><td class="px" align="center" style="padding:16px 32px 0;"><span class="mu" style="' + FONT + 'font-size:12px;line-height:18px;color:#5A6978;">' +
+    (org ? 'Sent to you as the UniteGPS contact for ' + escapeHtml(org) + '.' : 'Sent to you by UniteGPS.') + '</span></td></tr>' +
+    '</table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>';
+}

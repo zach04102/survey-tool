@@ -13,7 +13,7 @@
  *                         | First opened at | Last opened at | Visits | Started at
  *   <survey> Responses  — Submitted at | Updated at | Token | <org label> | one column per question
  * A rating question (1 to 5) is saved as a real number, so AVERAGE and other formulas work on its column.
- *   Owners     — Name | Email | Booking link. Your team, filled in by hand. Shared by every survey.
+ *   Owners     — Name | Email | Booking link | Title (optional). Your team, filled in by hand. Shared by every survey.
  *   Customers  — Customer | Owner | On hold | Hold reason | Held by | Held at. Written by the app; hand edits are obeyed too.
  * Owners and customers: a customer is matched to a Recipients row by its organization name, ignoring capitals and
  * extra spaces, so an owner applies in every survey that lists the customer. An owner is usable only when the
@@ -30,6 +30,10 @@
  * but the Link cells catch up only at the next list save or "Set up / update tabs".
  * Each Recipients tab also gets read-only copies: "Owner (from Customers tab)" in every survey, and
  * "On hold (from Customers tab)" in surveys that follow the hold list (see syncCustomers_).
+ * Designed emails: a survey with emails.design = { style: 'unitegps', linkLabel?, bookingLabel? } sends its invites and
+ * reminders as plain text plus a designed HTML version (emailHtml in core.js). Missing means plain text only. An
+ * owner's Title shows under their name in the sign-off; setup doesn't add that column. Score buttons open the
+ * person's link with &score=1 to 5: the page fills the score in, and a click alone never saves an answer.
  * Link-open tracking (the last four Recipients columns): First opened at is set the first time the link's page
  * loads, Last opened at and Visits on each visit (a new visit = more than 30 minutes after the last one), and
  * Started at on the first answer change. Nothing is recorded for a survey that isn't Open, an invalid link, or
@@ -539,7 +543,7 @@ function owners_() {
   if (t && t.head['Name']) {
     t.rows.forEach(function (r) {
       var get = function (h) { return t.head[h] ? String(r[t.head[h] - 1]).trim() : ''; };
-      if (get('Name')) out.push({ name: get('Name'), email: get('Email'), booking: get('Booking link') });
+      if (get('Name')) out.push({ name: get('Name'), email: get('Email'), booking: get('Booking link'), title: get('Title') });
     });
   }
   REQ_.owners = out;
@@ -590,7 +594,7 @@ function ownersForAdmin_() {
   var domain = setting_(getSettings_(), 'ADMIN_DOMAIN');
   var seen = {};
   return owners_().filter(function (o) { var k = customerKey(o.name); if (seen[k]) return false; seen[k] = true; return true; })
-    .map(function (o) { var i = ownerInfo(owners_(), o.name, domain); return { name: i.name, email: i.email, ok: i.ok, bookingLink: i.bookingLink, note: i.note }; });
+    .map(function (o) { var i = ownerInfo(owners_(), o.name, domain); return { name: i.name, email: i.email, ok: i.ok, bookingLink: i.bookingLink, note: i.note, title: String(o.title || '') }; });
 }
 
 /** The Owners tab as text, for the test fingerprint: changing the tab needs a new test (see sendSig_). */
@@ -916,7 +920,20 @@ function sendVars_(def, r, snd, person) {
 
 /** One email's subject and body, with blank lines from empty values cleaned up. */
 function renderEmail_(def, tpl, vars) {
-  return { subject: fillTemplate(tpl.subject, def, {}, vars), body: tidyEmail(fillTemplate(tpl.body, def, {}, vars)) };
+  return { subject: fillTemplate(tpl.subject, def, {}, vars), body: tidyEmail(fillTemplate(greetTemplate(tpl.body, vars.name), def, {}, vars)) };
+}
+
+/** The designed version of an invite or reminder, or undefined when the survey sends plain text. */
+function emailDesigned_(def, tpl, vars, r, note) {
+  if (!emailDesign(def)) return undefined;
+  return emailHtml(def, greetTemplate(tpl.body, vars.name), vars,
+    { base: setting_(getSettings_(), 'PAGE_URL'), ownerTitle: r.ownerOk ? ownerTitle_(r.owner) : '', note: note || '' });
+}
+
+/** An owner's job title from the Owners tab (optional column), for the sign-off in designed emails. */
+function ownerTitle_(name) {
+  var key = customerKey(name), hit = owners_().filter(function (o) { return customerKey(o.name) === key; })[0];
+  return hit ? hit.title : '';
 }
 
 /** Who would get this kind of email now, and who is skipped and why. */
@@ -956,16 +973,26 @@ function testKey_(who, def, kind) {
 /**
  * A fingerprint of exactly what would be sent: templates plus sender. Changing any of them needs a new test.
  * When replies go to owners, or the email uses {owner} or {booking_link}, the Owners tab is part of it too, so
- * a change there needs a new test. Without any of that the fingerprint is what it always was.
+ * a change there needs a new test. `design` is designSig_ for a designed email. Without any of that the
+ * fingerprint is what it always was.
  */
-function sendSig_(tpl, snd, fyi) {
+function sendSig_(tpl, snd, fyi, design) {
   var parts = [tpl.subject, tpl.body, snd.from, snd.name, snd.replyTo];
   if (fyi) parts.push(fyi.subject, fyi.body);
+  if (design) parts.push('design', design);
   if (snd.replyOwners || usesOwnerVars(tpl.subject + tpl.body + (fyi ? fyi.subject + fyi.body : ''))) {
     parts.push('owners', snd.replyOwners ? 'replies to owners' : '', ownersSig_());
   }
   var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(parts), Utilities.Charset.UTF_8);
   return Utilities.base64Encode(bytes);
+}
+
+/** Everything besides the text that changes how a designed email looks. '' for plain text and for FYIs. */
+function designSig_(def, kind) {
+  var d = kind === 'fyi' ? null : emailDesign(def);
+  if (!d) return '';
+  var q = emailRating(def) || {};
+  return JSON.stringify([EMAIL_DESIGN_VERSION, d, q.label, q.minLabel, q.maxLabel, def.submitLabel, owners_().map(function (o) { return [o.name, o.title]; })]);
 }
 
 /** The FYI template that goes along with this send, if any. Invites need it when anyone on the list has CCs. */
@@ -1001,11 +1028,12 @@ function sendTest_(who, body) {
     // The test uses a real person's link, marked as a preview so our own click isn't counted as theirs.
     var testVars = sendVars_(def, sample, snd);
     testVars.link = previewLink_(testVars.link);
+    var testNote = 'Test: this is what ' + who_ + ' would get. Their link works, so don\'t submit through it.';
     var e = renderEmail_(def, tpl, testVars);
     // The test uses the sample row's owner (their name, booking link and reply-to), so those can be checked.
     gmailSend_({ from: snd.from, name: snd.name, replyTo: replyFor_(snd, sample), to: who.email,
       subject: '[Test] ' + e.subject,
-      body: '(Test: this is what ' + who_ + ' would get. Their link works, so don\'t submit through it.)\n\n' + e.body });
+      body: '(' + testNote + ')\n\n' + e.body, html: emailDesigned_(def, tpl, testVars, sample, testNote) });
     log.push([new Date(), def.title, kind + ' test', who.email, snd.from, who.email, sample.organization || '', 'Sent']);
     if (fyi) {
       var cc0 = ccs[0] || { name: 'Sample CC', email: who.email };
@@ -1015,7 +1043,7 @@ function sendTest_(who, body) {
       log.push([new Date(), def.title, 'fyi test', who.email, snd.from, who.email, sample.organization || '', 'Sent']);
     }
   }
-  PropertiesService.getScriptProperties().setProperty(testKey_(who, def, kind), JSON.stringify({ at: Date.now(), sig: sendSig_(tpl, snd, fyi) }));
+  PropertiesService.getScriptProperties().setProperty(testKey_(who, def, kind), JSON.stringify({ at: Date.now(), sig: sendSig_(tpl, snd, fyi, designSig_(def, kind)) }));
   logSend_(log);
   return { ok: true, to: who.email, fyi: !!fyi || kind === 'fyi' };
 }
@@ -1054,7 +1082,7 @@ function sendBatch_(who, body) {
   var fyi = fyiFor_(def, kind, plan);
 
   var t = JSON.parse(PropertiesService.getScriptProperties().getProperty(testKey_(who, def, kind)) || 'null');
-  if (!t || t.sig !== sendSig_(tpl, snd, fyi) || Date.now() - t.at > TEST_VALID_HOURS * 36e5) {
+  if (!t || t.sig !== sendSig_(tpl, snd, fyi, designSig_(def, kind)) || Date.now() - t.at > TEST_VALID_HOURS * 36e5) {
     return { ok: false, error: 'test', message: 'Send yourself a test of this exact email first. Changing the email or the sender needs a new test.' };
   }
 
@@ -1083,8 +1111,10 @@ function sendBatch_(who, body) {
     }
     var result = 'Sent';
     try {
-      var m = renderEmail_(def, tpl, sendVars_(def, r, snd));
-      gmailSend_({ from: snd.from, name: snd.name, replyTo: replyFor_(snd, r), to: r.email, subject: m.subject, body: m.body });
+      var vars = sendVars_(def, r, snd);
+      var m = renderEmail_(def, tpl, vars);
+      gmailSend_({ from: snd.from, name: snd.name, replyTo: replyFor_(snd, r), to: r.email, subject: m.subject, body: m.body,
+        html: emailDesigned_(def, tpl, vars, r) });
       // Mark right away, so a retry or a second click never sends to the same person twice.
       var row = findRowByValue_(sh, c.token, r.token);
       if (row) sh.getRange(row, kind === 'invite' ? c.invited : c.reminded).setValue(new Date());
@@ -1111,16 +1141,25 @@ function logSend_(rows) {
   sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
 }
 
-/** Sends one plain-text email through Gmail, from the account or one of its aliases. */
+/** Sends one email through Gmail, from the account or one of its aliases. Plain text, plus an HTML version when m.html is set. */
 function gmailSend_(m) {
   var enc = function (t) { return '=?UTF-8?B?' + Utilities.base64Encode(t, Utilities.Charset.UTF_8) + '?='; };
   var from = m.name ? enc(m.name) + ' <' + m.from + '>' : m.from;
   var head = ['From: ' + from, 'To: ' + m.to];
   if (m.replyTo) head.push('Reply-To: ' + m.replyTo);
-  head.push('Subject: ' + enc(String(m.subject).replace(/[\r\n]+/g, ' ')), 'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64');
-  var b64 = Utilities.base64Encode(m.body, Utilities.Charset.UTF_8).replace(/(.{76})/g, '$1\r\n');
-  var raw = Utilities.base64EncodeWebSafe(head.join('\r\n') + '\r\n\r\n' + b64, Utilities.Charset.UTF_8);
+  head.push('Subject: ' + enc(String(m.subject).replace(/[\r\n]+/g, ' ')), 'MIME-Version: 1.0');
+  var part = function (type, text) {
+    return 'Content-Type: ' + type + '; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n' +
+      Utilities.base64Encode(text, Utilities.Charset.UTF_8).replace(/(.{76})/g, '$1\r\n');
+  };
+  var mime;
+  if (m.html) {
+    // Plain text first, HTML last: mail apps show the last version they can.
+    var b = '=_survey_' + Utilities.getUuid();
+    mime = head.join('\r\n') + '\r\nContent-Type: multipart/alternative; boundary="' + b + '"\r\n\r\n--' + b + '\r\n' +
+      part('text/plain', m.body) + '\r\n--' + b + '\r\n' + part('text/html', m.html) + '\r\n--' + b + '--';
+  } else mime = head.join('\r\n') + '\r\n' + part('text/plain', m.body);
+  var raw = Utilities.base64EncodeWebSafe(mime, Utilities.Charset.UTF_8);
   Gmail.Users.Messages.send({ raw: raw }, 'me');
 }
 

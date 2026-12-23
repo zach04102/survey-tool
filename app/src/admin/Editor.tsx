@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Answers, EmailSettings, Recipient, Survey } from '../survey/types';
 import type { SurveySummary } from '../api';
-import { inputFields } from '../survey/core.js';
+import { ccVars, emailDesign, emailHtml, emailRating, greetTemplate, inputFields, templateVars } from '../survey/core.js';
 import { Brand, confetti } from '../components/Bits';
 import { DoneView, SurveyForm } from '../components/SurveyForm';
+import { EmailPreview, emailBase } from '../components/EmailPreview';
 import { pageCache, type PageData } from './pageCache';
 import type { AdminCtx } from './AdminApp';
 import { StatusPill } from './AdminApp';
@@ -13,6 +14,9 @@ import { Chip, DatePicker, PlusIcon, SectionLabel, Segmented, toast, useConfirm 
 
 type Tab = 'questions' | 'page' | 'done' | 'emails';
 const SAMPLE: Recipient = { organization: 'Sample District', name: 'Alex Sample', email: 'alex@example.org', owner: 'Sam Owner', bookingLink: 'https://example.org/book' };
+/** What the sample person's email is filled in with, besides the values every template gets. */
+const SAMPLE_MAIL = { link: 'https://example.org/?d=sample', sender: 'Sam Owner', ...ccVars([]) };
+const aloneOnLine = (body: string, key: string) => body.split('\n').some((l) => l.trim() === key);
 
 const DEFAULT_EMAILS: EmailSettings = {
   confirmation: { enabled: false, toField: '', subject: '', body: { default: '', variants: [] }, includeSummary: true, fromName: 'UniteGPS', replyTo: '' },
@@ -96,6 +100,15 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
 
   const emailFields = inputFields(survey).filter((f) => f.type === 'email');
   const hasRating = inputFields(survey).some((f) => f.type === 'rating');
+  const design = emailDesign(survey);
+  const rating = emailRating(survey);
+  const setDesign = (patch: Partial<NonNullable<EmailSettings['design']>>) => {
+    const d = { ...emails.design, ...patch, style: 'unitegps' as const };
+    // An empty label means the usual wording, so it isn't stored.
+    if (!d.linkLabel) delete d.linkLabel;
+    if (!d.bookingLabel) delete d.bookingLabel;
+    setEmails({ design: d });
+  };
   // Missing means on: a survey with a rating alerts the owner unless this is turned off.
   const lowScore = emails.lowScore || { enabled: true, to: '' };
 
@@ -224,6 +237,25 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                 <Check label="Skip customers on hold" checked={survey.followHolds === true} onChange={(v) => set({ followHolds: v ? true : undefined })} />
                 <p className="ed-hint">Turn this on for check-ins. With it on, a customer on hold is skipped by this survey's invites, reminders and FYIs, and left out of its links. With it off, this survey ignores holds.</p>
               </div>
+              <div className="card">
+                <h3>Email design</h3>
+                <Segmented<'plain' | 'unitegps'> label="Email design" value={design ? 'unitegps' : 'plain'}
+                  items={[{ value: 'plain', label: 'Plain text' }, { value: 'unitegps', label: 'UniteGPS design' }]}
+                  onChange={(v) => {
+                    if (v === 'unitegps') { if (!design) setDesign({}); return; }
+                    const { design: _off, ...rest } = emails;
+                    set({ emails: rest });
+                  }} />
+                <p className="ed-hint">Used for invites and reminders. You still write plain text, and everyone also gets a plain-text copy.</p>
+                {design && <>
+                  {((emails.invite?.body || '') + (emails.reminder?.body || '')).includes('{booking_link}') && (
+                    <TextIn label="Booking button says" value={emails.design?.bookingLabel} placeholder="Book a call" onChange={(v) => setDesign({ bookingLabel: v })} />
+                  )}
+                  {rating
+                    ? <p className="ed-hint">The score buttons come from your question: {rating.label}</p>
+                    : <TextIn label="Survey button says" value={emails.design?.linkLabel} placeholder="Open the survey" onChange={(v) => setDesign({ linkLabel: v })} />}
+                </>}
+              </div>
               {(['invite', 'reminder'] as const).map((kind) => {
                 const em = emails[kind];
                 const title = kind === 'invite' ? 'Invite' : 'Reminder';
@@ -240,6 +272,13 @@ export function Editor({ ctx, id }: { ctx: AdminCtx; id: string }) {
                           ? 'Plain text. {link} is required. Also: {name}, {organization}, {deadline}, {title}, {sender} (the From name you pick when sending), and {cc_line}, which becomes "I\'ve also let Laura and Neil know this is coming." when the row has CCs and disappears when it doesn\'t. {owner} and {booking_link} are the customer\'s owner and their booking page; a customer who can\'t fill them in is skipped.'
                           : 'Plain text. {link} is required. Also: {name}, {organization}, {deadline}, {title}, {sender} (the From name you pick when sending), and {owner} and {booking_link} (the customer\'s owner; a customer who can\'t fill them in is skipped).'} />
                       {!em.body.includes('{link}') && <p className="field-msg">Add {'{link}'} so people get their link.</p>}
+                      {design && em.body.includes('{link}') && !aloneOnLine(em.body, '{link}') && (
+                        <p className="ed-hint">Put {'{link}'} on a line of its own to show the {rating ? 'score buttons' : 'button'}.</p>
+                      )}
+                      {design && (
+                        <EmailPreview title={`${title} email preview`} html={emailHtml(survey, greetTemplate(em.body, SAMPLE.name),
+                          { ...templateVars(survey, SAMPLE), ...SAMPLE_MAIL, title: survey.title }, { base: emailBase() })} />
+                      )}
                     </> : (
                       <button className="btn soft small" type="button" onClick={() => setEmails({ [kind]: { ...SUGGESTED[kind] } })}>Start from a suggested {kind} email</button>
                     )}

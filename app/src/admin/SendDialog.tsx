@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, type OwnerOption, type RecipientRow } from '../api';
 import type { Survey } from '../survey/types';
-import { EMAIL_RE, ccVars, customerKey, fillTemplate, holdCounts, ownerSkipReason, parseCc, templateVars, tidyEmail, usesOwnerVars } from '../survey/core.js';
+import { EMAIL_RE, ccVars, customerKey, emailDesign, emailHtml, fillTemplate, greetTemplate, holdCounts, ownerSkipReason, parseCc, templateVars, tidyEmail } from '../survey/core.js';
 import type { AdminCtx } from './AdminApp';
 import { toast } from '../components/ui';
+import { EmailPreview, emailBase } from '../components/EmailPreview';
+import { ownersInSig, sendSig } from './sendSig';
 
 export type SendKind = 'invite' | 'reminder' | 'fyi';
 
@@ -97,9 +99,9 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
   const total = kind === 'fyi' ? fyiCount : n + (kind === 'invite' ? fyiCount : 0);
   const toOwners = replyOwners && anyOwner;
   const replyFor = (r?: RecipientRow) => (toOwners && r?.ownerOk && r.ownerEmail ? r.ownerEmail : replyTo.trim());
-  // Like the server's fingerprint: the Owners tab is part of the test only when the email or the replies use it.
-  const ownerPart = toOwners || usesOwnerVars(emailText(tpl) + emailText(fyiTpl)) ? [toOwners, owners.map((o) => [o.name, o.email, o.bookingLink])] : [];
-  const sig = JSON.stringify([from, fromName.trim(), replyTo.trim(), tpl?.subject, tpl?.body, fyiTpl?.subject, fyiTpl?.body, ...ownerPart]);
+  const designed = kind !== 'fyi' && !!emailDesign(survey);
+  // Like the server's fingerprint: anything that changes the email needs a new test.
+  const sig = sendSig({ survey, kind, from, fromName, replyTo, toOwners, owners });
   /** How many of the people getting it reply to each owner, and how many to the other address. */
   const replyCounts = (() => {
     const by = new Map<string, number>();
@@ -113,10 +115,15 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
   const heldAnyway = new Set(plan.go.filter((r) => r.onHold && !holdCounts(survey, r.onHold)).map((r) => customerKey(r.organization))).size;
   const sample = withCc[0] || plan.go[0] || rows.find((r) => r.link);
   const sampleCc = sample ? parseCc(sample.cc || '').list : [];
-  const fill = (t: string, cc?: { name: string; email: string }) => sample
-    ? tidyEmail(fillTemplate(t, survey, {}, { ...templateVars(survey, sample), link: cc ? '' : sample.link, title: survey.title, sender: fromName.trim(),
-        owner: sample.ownerOk ? sample.owner || '' : '', booking_link: sample.ownerOk ? sample.bookingLink || '' : '', ...ccVars(sampleCc, cc || null) }))
-    : t;
+  const vars = (r: RecipientRow, cc?: { name: string; email: string }) => ({ ...templateVars(survey, r), link: cc ? '' : r.link, title: survey.title, sender: fromName.trim(),
+    owner: r.ownerOk ? r.owner || '' : '', booking_link: r.ownerOk ? r.bookingLink || '' : '', ...ccVars(sampleCc, cc || null) });
+  const fill = (t: string, cc?: { name: string; email: string }) => (sample ? tidyEmail(fillTemplate(t, survey, {}, vars(sample, cc))) : t);
+  // Bodies greet like the server: "Hi {name}," with no name is "Hi there,".
+  const fillBody = (t: string, cc?: { name: string; email: string }) => fill(sample ? greetTemplate(t, sample.name) : t, cc);
+  const html = designed && sample && tpl?.body
+    ? emailHtml(survey, greetTemplate(tpl.body, sample.name), vars(sample),
+        { base: emailBase(), ownerTitle: sample.ownerOk ? owners.find((o) => customerKey(o.name) === customerKey(sample.owner || ''))?.title : '' })
+    : '';
   const people = (k: number) => `${k} ${k === 1 ? 'person' : 'people'}`;
 
   const blockers: string[] = [];
@@ -170,7 +177,7 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
 
   return (
     <div className="modal-back" onClick={() => { if (!busy) onClose(); }}>
-      <div className="card modal send-dialog" role="dialog" aria-modal="true" aria-labelledby="send-title" ref={box} onClick={(e) => e.stopPropagation()}>
+      <div className={'card modal send-dialog' + (designed ? ' designed' : '')} role="dialog" aria-modal="true" aria-labelledby="send-title" ref={box} onClick={(e) => e.stopPropagation()}>
         <h2 id="send-title">{kind === 'invite' ? 'Send invites' : kind === 'fyi' ? 'Send missing FYIs' : 'Send reminders'}</h2>
 
         {result ? <>
@@ -224,8 +231,14 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
                 {replyFor(sample) && <div><span>Reply to</span>{replyFor(sample)}</div>}
                 <div><span>To</span>{sample.email || '(no email)'}</div>
                 <div><span>Subject</span><strong>{fill(tpl.subject)}</strong></div>
-                <pre>{fill(tpl.body)}</pre>
+                {!html && <pre>{fillBody(tpl.body)}</pre>}
               </div>
+              {html && <>
+                <EmailPreview html={html} title={`The ${what} email`} />
+                <details><summary className="hint">Plain-text version</summary>
+                  <div className="email-preview plain-copy"><pre>{fillBody(tpl.body)}</pre></div>
+                </details>
+              </>}
             </section>
           )}
           {sample && sampleCc.length > 0 && (kind === 'fyi' ? tpl : fyiTpl)?.subject && (
@@ -237,7 +250,7 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
                 {replyFor(sample) && <div><span>Reply to</span>{replyFor(sample)}</div>}
                 <div><span>To</span>{sampleCc[0].email}{sampleCc.length > 1 ? ` (and ${sampleCc.length - 1} more, separately)` : ''}</div>
                 <div><span>Subject</span><strong>{fill((kind === 'fyi' ? tpl : fyiTpl)!.subject, sampleCc[0])}</strong></div>
-                <pre>{fill((kind === 'fyi' ? tpl : fyiTpl)!.body, sampleCc[0])}</pre>
+                <pre>{fillBody((kind === 'fyi' ? tpl : fyiTpl)!.body, sampleCc[0])}</pre>
               </div>
             </section>
           )}
@@ -261,7 +274,7 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
 
           <section className="send-step">
             <h3>1. Send yourself a test</h3>
-            <p className="hint">Required before every send. It goes only to {snd.me.email || 'you'}{kind === 'invite' && fyiCount > 0 ? ', and includes a test of the FYI email' : ''}. Changing the email or the sender needs a new test{ownerPart.length ? ', and so does changing the Owners tab' : ''}.</p>
+            <p className="hint">Required before every send. It goes only to {snd.me.email || 'you'}{kind === 'invite' && fyiCount > 0 ? ', and includes a test of the FYI email' : ''}. Changing the email or the sender needs a new test{ownersInSig(survey, kind, toOwners) || designed ? ', and so does changing the Owners tab' : ''}.</p>
             <button className="btn outline small" type="button" onClick={sendTest} disabled={!canTest}>{busy === 'test' ? 'Sending test…' : tested ? 'Send another test' : 'Send me a test'}</button>
             {tested && <p className="hint">Test sent at {testedAt}. Check your inbox before sending.</p>}
           </section>

@@ -52,3 +52,12 @@ export function formatCc(list: CcPerson[]): string;
 export function joinNames(names: string[]): string;
 export function ccVars(list: CcPerson[], person?: CcPerson | null): { cc_names: string; cc_line: string; cc_name: string };
 export function tidyEmail(text: string): string;
+
+export const EMAIL_DESIGN_VERSION: number;
+export function emailDesign(survey: Survey | null | undefined): { style: 'unitegps'; linkLabel: string; bookingLabel: string } | null;
+export function emailRating(survey: Survey | null | undefined): Field | null;
+export function scoreLink(link: string, value: string): string;
+export function greetTemplate(text: string, name: string | undefined): string;
+export function escapeHtml(s: unknown): string;
+export function initials(name: string): string;
+export function emailHtml(survey: Survey, body: string, vars: Record<string, string>, opts?: { base?: string; ownerTitle?: string; note?: string }): string;

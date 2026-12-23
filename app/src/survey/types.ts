@@ -81,6 +81,8 @@ export interface EmailSettings {
   };
   /** Sent from Recipients > Send invites. {link}, {name}, {organization}, {deadline}, {title}, {sender}, {owner} and {booking_link} are filled in. */
   invite?: OutreachEmail;
+  /** How invites and reminders look. Missing = plain text. */
+  design?: { style: 'unitegps'; linkLabel?: string; bookingLabel?: string };
   /** Sent from Recipients > Send reminders, to people who were invited and haven't answered. */
   reminder?: OutreachEmail;
   /**

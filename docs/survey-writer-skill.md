@@ -194,6 +194,7 @@ A button's `url` (the finish-screen `link`, or a `link` question) can be `"{book
 - `notification` goes to the team and automatically lists every answer plus a link to the Sheet.
 - `lowScore` only matters when the survey has a `rating`. When someone gives a low score, the customer's owner gets an email with every answer. `to` is who gets it when the customer has no owner (after that, the `notification` address). Leave it out and it is on.
 - `invite` and `reminder` (both optional) are the emails the team sends from the Recipients screen. Each is `{ "subject", "body" }`, plain text. The body **must** contain `{link}`, which becomes that person's private link. They can also use `{name}`, `{organization}`, `{deadline}`, `{title}` (the survey title), `{sender}` (the From name picked when sending), and `{owner}` and `{booking_link}` (see Placeholders). The reminder only goes to people who were invited and haven't answered. Leave them out and the team writes them in the builder.
+- `design` (optional) sends `invite` and `reminder` with the UniteGPS design (logo, buttons, sign-off) plus a plain-text copy: `"design": { "style": "unitegps", "bookingLabel": "Book a 15-minute call" }`. Use it for **UniteGPS check-ins only, never for yellow. surveys**; leave it out for plain text. You still write plain text in `body`. `{link}`, `{booking_link}` and the final `{owner}` must each be **on a line of their own**: they become the score buttons, the booking button and the sign-off. The score buttons come from the first `rating` with no `showIf` on it or its section; with no such rating, `{link}` becomes one button. Optional labels: `bookingLabel` ("Book a call" if left out) and `linkLabel` for that one button ("Open the survey" if left out). `"unitegps"` is the only style.
 - UniteGPS email voice: short sentences, plain words, "Thanks," sign-off. No marketing tone.
 
 ## Good surveys for district contacts
@@ -211,6 +212,7 @@ A button's `url` (the finish-screen `link`, or a `link` question) can be `"{book
 - Every rule points at an earlier question, and every rule `value` is one of that question's options.
 - Choice questions have `options`; tiles have 2–4 options with `value`, `label`, `description`. A `rating` has no `options`, and its `lowAt` (if set) is 1, 2, 3 or 4.
 - If you wrote `invite` or `reminder` emails, each body has `{link}`.
+- `design` is there only if this is a UniteGPS check-in, and then `{link}`, `{booking_link}` and the final `{owner}` are each on their own line.
 - Placeholders in text refer to real question ids or `organization`/`name`/`email`/`deadline`/`owner`/`booking_link`.
 - `followHolds` is there only if this is a customer check-in, and then it is exactly `true`.
 - The JSON parses: quotes, commas, brackets.
