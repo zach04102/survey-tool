@@ -3,7 +3,7 @@ import { ApiError, type OwnerOption, type RecipientRow } from '../api';
 import type { Survey } from '../survey/types';
 import { EMAIL_RE, ccVars, customerKey, emailDesign, emailHtml, fillTemplate, greetTemplate, holdCounts, ownerSkipReason, parseCc, templateVars, tidyEmail } from '../survey/core.js';
 import type { AdminCtx } from './AdminApp';
-import { toast } from '../components/ui';
+import { CloseIcon, toast } from '../components/ui';
 import { EmailPreview, emailBase } from '../components/EmailPreview';
 import { ownersInSig, sendSig } from './sendSig';
 
@@ -178,7 +178,12 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
   return (
     <div className="modal-back" onClick={() => { if (!busy) onClose(); }}>
       <div className={'card modal send-dialog' + (designed ? ' designed' : '')} role="dialog" aria-modal="true" aria-labelledby="send-title" ref={box} onClick={(e) => e.stopPropagation()}>
-        <h2 id="send-title">{kind === 'invite' ? 'Send invites' : kind === 'fyi' ? 'Send missing FYIs' : 'Send reminders'}</h2>
+        {/* Stays in view while the rest scrolls, so there is always a way out. */}
+        <div className="modal-head">
+          <h2 id="send-title">{kind === 'invite' ? 'Send invites' : kind === 'fyi' ? 'Send missing FYIs' : 'Send reminders'}</h2>
+          <button className="icon-btn ghost" type="button" aria-label="Close" title="Close" onClick={onClose} disabled={!!busy}><CloseIcon /></button>
+        </div>
+        <div className="modal-body">
 
         {result ? <>
           <div className="notice info" role="status">
@@ -276,7 +281,7 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
             <h3>1. Send yourself a test</h3>
             <p className="hint">Required before every send. It goes only to {snd.me.email || 'you'}{kind === 'invite' && fyiCount > 0 ? ', and includes a test of the FYI email' : ''}. Changing the email or the sender needs a new test{ownersInSig(survey, kind, toOwners) || designed ? ', and so does changing the Owners tab' : ''}.</p>
             <button className="btn outline small" type="button" onClick={sendTest} disabled={!canTest}>{busy === 'test' ? 'Sending test…' : tested ? 'Send another test' : 'Send me a test'}</button>
-            {tested && <p className="hint">Test sent at {testedAt}. Check your inbox before sending.</p>}
+            {tested && <p className="hint">Test sent at {testedAt}. Check your inbox before sending. You can close this window without sending. Next time you open it, you'll send yourself a new test first.</p>}
           </section>
 
           <section className="send-step">
@@ -287,10 +292,11 @@ export function SendDialog({ ctx, survey, rows, owners, kind, onClose, onRows }:
 
           {message && <div className={'notice ' + message.kind} role="alert">{message.text}</div>}
           <div className="actions">
-            <button className="btn ghost" type="button" onClick={onClose} disabled={!!busy}>Cancel</button>
+            <button className="btn outline" type="button" onClick={onClose} disabled={!!busy}>Close</button>
             <button className="btn" type="button" onClick={send} disabled={!canSend}>{busy === 'send' ? 'Sending…' : kind === 'fyi' ? `Send ${fyiCount} FYI${fyiCount === 1 ? '' : 's'}` : `Send to ${people(n)}${kind === 'invite' && fyiCount ? ` + ${fyiCount} FYI${fyiCount === 1 ? '' : 's'}` : ''}`}</button>
           </div>
         </>}
+        </div>
       </div>
     </div>
   );

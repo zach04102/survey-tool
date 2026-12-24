@@ -377,6 +377,7 @@ export const LockIcon = () => <Svg size={14}><rect x="5.5" y="10.5" width="13" h
 export const ChevronIcon = ({ dir }: { dir: 'left' | 'right' | 'up' | 'down' }) => (
   <Svg><path d={{ left: 'M14.5 6l-6 6 6 6', right: 'M9.5 6l6 6-6 6', up: 'M6 14.5l6-6 6 6', down: 'M6 9.5l6 6 6-6' }[dir]} /></Svg>
 );
+export const CloseIcon = () => <Svg><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" /></Svg>;
 export const PlusIcon = () => <Svg><path d="M12 5v14M5 12h14" /></Svg>;
 export const SunIcon = () => <Svg><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4" /></Svg>;
 export const MoonIcon = () => <Svg><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z" /></Svg>;

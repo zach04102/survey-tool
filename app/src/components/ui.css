@@ -84,8 +84,9 @@
 .menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
 
 /* Modal and dialog: the box floats; cards inside it are inset */
-.modal-back { position: fixed; inset: 0; background: rgba(11, 31, 58, .45); display: grid; place-items: center; padding: 16px; z-index: 40; }
-.modal { width: min(480px, 100%); margin: 0; max-height: calc(100vh - 32px); overflow: auto; box-shadow: var(--shadow-floating); border-radius: var(--radius-xl); }
+/* The one grid cell is exactly the space that's showing, so a tall window never runs under a phone's address bar (100vh would). */
+.modal-back { position: fixed; inset: 0; background: rgba(11, 31, 58, .45); display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: 16px; z-index: 40; }
+.modal { width: min(480px, 100%); margin: 0; max-height: 100%; overflow: auto; overscroll-behavior: contain; box-shadow: var(--shadow-floating); border-radius: var(--radius-xl); }
 .modal.dialog { width: min(420px, 100%); }
 .modal.dialog h2 { font-size: 18px; }
 .modal .actions { justify-content: flex-end; }
@@ -136,3 +137,5 @@
 .dp-foot { display: flex; align-items: center; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .dp-foot .linkbtn { color: var(--primary-text); text-decoration: none; }
 .dp-foot .linkbtn:hover { text-decoration: underline; }
+/* On a small phone the calendar is wider than its field: center it on the field so it stays on the screen. */
+@media (max-width: 400px) { .dp-pop { left: 50%; transform: translateX(-50%); width: min(296px, calc(100vw - 32px)); } }
